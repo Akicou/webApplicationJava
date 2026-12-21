@@ -4,9 +4,10 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.akicou</groupId>
     <artifactId>webapp</artifactId>
-    <version>1.0.0</version>
+    <version>${revision}</version>
     <packaging>jar</packaging>
     <properties>
+        <revision>1.0-SNAPSHOT</revision>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>

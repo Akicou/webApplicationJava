@@ -75,6 +75,7 @@ public final class WebServer {
         server = new ServerSocket(port);
         Thread t = new Thread(this::acceptLoop, "webserver-accept");
         t.start();
+        logger.accept("WebServer ready on http://localhost:" + port());
         return this;
     }
 

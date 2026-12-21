@@ -4,8 +4,8 @@ Tiny, dependency-free Java 17+ web library: HTTP routes with path params, WebSoc
 
 ## Get the jar
 - Every push: **Actions → build → artifact `webapp-jar`**
-- Tag `v*` (e.g. `git tag v1.0.0 && git push --tags`): jar is attached to a **GitHub Release**
-- Local: `mvn package` → `target/webapp-1.0.0.jar`
+- Every push to `main`: a **GitHub Release** `v1.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
+- Local: `mvn package` → `target/webapp-1.0-SNAPSHOT.jar`
 
 ## Example
 ```java
