@@ -31,6 +31,39 @@ public class App {
 ```
 Log line: `127.0.0.1 - - [21/Dec/2026:06:41:35 +0000] "GET / HTTP/1.1" 200 14 "-" "curl/8.5.0"` (change sink with `.logger(line -> ...)`, `null` to disable).
 
+## Cookbook
+More in [`examples/App.java`](examples/App.java): a runnable app with every snippet below plus CRUD, cookies, CORS, auth, WebSocket chat and file logging.
+
+**JSON body → Map**
+```java
+// POST {"name":"Ann","age":31,"tags":["a","b"],"address":{"city":"Bern"}}
+server.post("/people", (req, res) -> {
+    Map<String, Object> body = Json.parseObject(req.body());   // invalid JSON -> automatic 400
+    String name = (String) body.get("name");
+    int age = ((Number) body.get("age")).intValue();           // numbers arrive as Long, or Double with a decimal point
+    List<?> tags = (List<?>) body.get("tags");                 // arrays arrive as List
+    Map<?, ?> address = (Map<?, ?>) body.get("address");       // objects arrive as Map
+    res.status(201).json(Map.of("name", name, "age", age, "city", address.get("city")));
+});
+```
+**JSON array body**: `List<?> items = (List<?>) req.json();`
+
+**Validation**: missing fields are `null`, so check before casting:
+```java
+if (!(body.get("email") instanceof String email)) { res.status(400).json(Map.of("error", "email is required")); return; }
+// or plain text with any status:
+throw new WebServer.HttpError(400, "email is required");
+```
+**Query, form, everything at once**
+```java
+String q = req.query("q");                                  // ?q=java, null if missing
+Map<String, String> form = Request.parseForm(req.body());   // name=Ann&city=Bern
+Map<String, Object> all = req.toMap();                      // query + form/JSON body + path params
+```
+**Building JSON responses**: `Map.of` refuses `null` and has random key order; use `LinkedHashMap` when that matters. Lists, arrays and nested maps work.
+
+**Automatic 400s**: any `IllegalArgumentException` from a handler, including bad JSON and `Integer.parseInt("x")`, becomes `400 Bad Request`. Anything else becomes `500`.
+
 ## API
 | | |
 |---|---|
