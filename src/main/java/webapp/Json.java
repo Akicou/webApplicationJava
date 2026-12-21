@@ -1,4 +1,4 @@
-package io.github.akicou.webapp;
+package webapp;
 
 import java.lang.reflect.Array;
 import java.math.BigInteger;

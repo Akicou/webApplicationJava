@@ -1,4 +1,4 @@
-package io.github.akicou.webapp;
+package webapp;
 
 import java.sql.*;
 import java.util.*;

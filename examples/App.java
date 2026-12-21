@@ -1,4 +1,4 @@
-import io.github.akicou.webapp.*;
+import webapp.*;
 
 import java.nio.file.*;
 import java.util.*;

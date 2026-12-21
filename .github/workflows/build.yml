@@ -21,7 +21,7 @@ jobs:
           cache: maven
       - id: v
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then V="${GITHUB_REF_NAME#[vV]}"; else V="1.0.${{ github.run_number }}"; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then V="${GITHUB_REF_NAME#[vV]}"; else V="2.0.${{ github.run_number }}"; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
       - run: mvn -B package -Drevision=${{ steps.v.outputs.version }}
       - name: Compile examples

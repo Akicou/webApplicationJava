@@ -1,4 +1,4 @@
-package io.github.akicou.webapp;
+package webapp;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;

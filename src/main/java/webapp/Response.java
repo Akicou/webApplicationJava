@@ -1,4 +1,4 @@
-package io.github.akicou.webapp;
+package webapp;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;

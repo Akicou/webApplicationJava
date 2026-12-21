@@ -4,7 +4,7 @@ Tiny, dependency-free Java 17+ web library: HTTP routes with path params, WebSoc
 
 ## Get the jar
 - Every push: **Actions → build → artifact `webapp-jar`**
-- Every push to `main`: a **GitHub Release** `v1.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
+- Every push to `main`: a **GitHub Release** `v2.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
 - Local: `mvn package` → `target/webapp-1.0-SNAPSHOT.jar`
 
 Two jars per release:
@@ -13,7 +13,7 @@ Two jars per release:
 
 ## Example
 ```java
-import io.github.akicou.webapp.*;
+import webapp.*;
 import java.util.Map;
 
 public class App {
