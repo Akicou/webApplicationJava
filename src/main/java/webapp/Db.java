@@ -42,7 +42,7 @@ public final class Db implements AutoCloseable {
     /** Runs a SELECT and returns all rows. */
     public List<Map<String, Object>> query(String sql, Object... args) {
         return with(c -> {
-            try (PreparedStatement st = prepare(c, sql, args); ResultSet rs = st.executeQuery()) {
+            try (PreparedStatement st = prepare(c, sql, args, false); ResultSet rs = st.executeQuery()) {
                 ResultSetMetaData md = rs.getMetaData();
                 List<Map<String, Object>> rows = new ArrayList<>();
                 while (rs.next()) {
@@ -69,7 +69,25 @@ public final class Db implements AutoCloseable {
 
     /** Runs INSERT/UPDATE/DELETE/DDL and returns the affected row count. */
     public int update(String sql, Object... args) {
-        return with(c -> { try (PreparedStatement st = prepare(c, sql, args)) { return st.executeUpdate(); } });
+        return with(c -> { try (PreparedStatement st = prepare(c, sql, args, false)) { return st.executeUpdate(); } });
+    }
+
+    /**
+     * Runs an INSERT and returns the generated key (e.g. the new auto-increment id), or null if none.
+     * If the driver returns several generated columns (PostgreSQL returns the whole row), the "id" column wins, else the first.
+     */
+    public Object insert(String sql, Object... args) {
+        return with(c -> {
+            try (PreparedStatement st = prepare(c, sql, args, true)) {
+                st.executeUpdate();
+                try (ResultSet rs = st.getGeneratedKeys()) {
+                    if (rs == null || !rs.next()) return null;
+                    ResultSetMetaData md = rs.getMetaData();
+                    for (int i = 1; i <= md.getColumnCount(); i++) if ("id".equalsIgnoreCase(md.getColumnLabel(i))) return rs.getObject(i);
+                    return rs.getObject(1);
+                }
+            }
+        });
     }
 
     /** Runs work on one connection; commits if it returns, rolls back if it throws. */
@@ -117,8 +135,8 @@ public final class Db implements AutoCloseable {
         finally { if (c != null) release(c); }
     }
 
-    private static PreparedStatement prepare(Connection c, String sql, Object[] args) throws SQLException {
-        PreparedStatement st = c.prepareStatement(sql);
+    private static PreparedStatement prepare(Connection c, String sql, Object[] args, boolean keys) throws SQLException {
+        PreparedStatement st = keys ? c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS) : c.prepareStatement(sql);
         try {
             for (int i = 0; i < args.length; i++) st.setObject(i + 1, args[i]);
             return st;

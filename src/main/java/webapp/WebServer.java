@@ -1,6 +1,8 @@
 package webapp;
 
 import java.io.*;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -71,11 +73,20 @@ public final class WebServer {
     /** Sets the access-log sink (default System.out). Lines use Apache combined log format. */
     public WebServer logger(Consumer<String> logger) { this.logger = logger == null ? s -> {} : logger; return this; }
 
-    public WebServer start(int port) throws IOException {
-        server = new ServerSocket(port);
+    /** Listens on all network interfaces (0.0.0.0), reachable from other machines. */
+    public WebServer start(int port) throws IOException { return start("0.0.0.0", port); }
+
+    /**
+     * Listens on one address: "127.0.0.1" or "localhost" = this machine only,
+     * "0.0.0.0" = all interfaces (reachable from the network), or a specific IP of this machine.
+     */
+    public WebServer start(String host, int port) throws IOException {
+        InetAddress addr = InetAddress.getByName(host);
+        server = new ServerSocket(port, 50, addr);
         Thread t = new Thread(this::acceptLoop, "webserver-accept");
         t.start();
-        logger.accept("WebServer ready on http://localhost:" + port());
+        String shown = addr.isAnyLocalAddress() ? "localhost" : addr instanceof Inet6Address ? "[" + addr.getHostAddress() + "]" : addr.getHostAddress();
+        logger.accept("WebServer ready on http://" + shown + ":" + port() + (addr.isAnyLocalAddress() ? " (all interfaces)" : ""));
         return this;
     }
 

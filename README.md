@@ -67,11 +67,11 @@ Map<String, Object> all = req.toMap();                      // query + form/JSON
 ## API
 | | |
 |---|---|
-| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `ws(path, handler)`, `staticFiles(dir)`, `logger(..)`, `start(port)`, `stop()` |
+| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `ws(path, handler)`, `staticFiles(dir)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
 | `Request` | `method() path() param() query() queryMap() header() headers() body() bodyBytes() json() toMap() ip()` |
 | `Response` | `status() header() type() send(String/byte[]) html() json(obj) file(path) redirect()` |
 | `WebSocket` | `send(String/byte[]) close() isOpen() request()`; `WebSocket.Handler`: `onOpen onMessage onBinary onClose onError` |
-| `Db` | `Db.connect(url[, user, pass])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `transaction(tx -> ...)`, `close()` |
+| `Db` | `Db.connect(url[, user, pass])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `insert` → new id, `transaction(tx -> ...)`, `close()` |
 | `Json` | `stringify(Map/List/array/...)`, `parse(String)`, `parseObject(String)` |
 
 Routes are matched in registration order before static files. Path segments: `:name` params, trailing `*` wildcard (`req.param("*")`).
@@ -86,8 +86,8 @@ db.update("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name VARCHA
 server.get("/users/:id", (req, res) -> res.json(db.queryOne("SELECT * FROM users WHERE id = ?", Integer.parseInt(req.param("id")))));
 server.post("/users", (req, res) -> {
     Map<String, Object> body = req.toMap();
-    db.update("INSERT INTO users (name) VALUES (?)", body.get("name"));
-    res.status(201).json(body);
+    Object id = db.insert("INSERT INTO users (name) VALUES (?)", body.get("name")); // new auto-increment id
+    res.status(201).json(Map.of("id", id));
 });
 db.transaction(tx -> { tx.update("..."); tx.update("..."); return null; }); // rolls back if anything throws
 ```

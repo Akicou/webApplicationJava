@@ -99,10 +99,8 @@ public class App {
         server.post("/todos", (req, res) -> {
             Map<String, Object> body = Json.parseObject(req.body());
             if (!(body.get("title") instanceof String title) || title.isBlank()) throw new WebServer.HttpError(400, "title is required");
-            Map<String, Object> created = db.transaction(tx -> {
-                tx.update("INSERT INTO todos (title) VALUES (?)", title);
-                return tx.queryOne("SELECT * FROM todos WHERE id = last_insert_rowid()"); // SQLite; Postgres: INSERT ... RETURNING *
-            });
+            Object id = db.insert("INSERT INTO todos (title) VALUES (?)", title); // returns the new auto-increment id
+            Map<String, Object> created = db.queryOne("SELECT * FROM todos WHERE id = ?", id);
             res.status(201).json(created); // note: SQLite returns booleans as 0/1
         });
         server.delete("/todos/:id", (req, res) -> {
@@ -136,7 +134,8 @@ public class App {
             catch (Exception e) { e.printStackTrace(); }
         });
 
-        server.start(8080);
+        server.start(8080);                // all interfaces (0.0.0.0): reachable from other devices on your network
+        // server.start("127.0.0.1", 8080); // this machine only
     }
 
     static WebServer.Handler requireToken(String token, WebServer.Handler next) {
