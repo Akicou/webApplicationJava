@@ -72,7 +72,20 @@ public class App {
             "userAgent", Objects.toString(req.header("User-Agent"), "unknown"), // header names are case-insensitive
             "cookie", Objects.toString(req.header("Cookie"), ""))));
 
-        server.get("/set-cookie", (req, res) -> res.header("Set-Cookie", "session=abc123; HttpOnly; Path=/").send("cookie set"));
+        server.get("/set-cookie", (req, res) -> res.cookie("session", "abc123").cookie("theme", "dark", "Path=/; Max-Age=31536000").send("cookies set"));
+        server.get("/read-cookie", (req, res) -> res.send("session = " + req.cookie("session")));
+
+        // File upload: <form method="post" action="/upload" enctype="multipart/form-data"><input type="file" name="photo"></form>
+        server.post("/upload", (req, res) -> {
+            UploadedFile f = req.file("photo");
+            if (f == null) throw new WebServer.HttpError(400, "no file");
+            Files.createDirectories(Path.of("uploads"));
+            f.saveTo(Path.of("uploads", UUID.randomUUID() + ".bin")); // never use f.fileName() as a path directly
+            res.json(Map.of("name", f.fileName(), "size", f.size(), "title", Objects.toString(req.form().get("title"), "")));
+        });
+
+        // Repeated query params: /tags?t=a&t=b
+        server.get("/tags", (req, res) -> res.json(req.queryAll("t")));
         server.get("/old-page", (req, res) -> res.redirect("/"));
         server.get("/download", (req, res) -> res.header("Content-Disposition", "attachment; filename=\"hello.txt\"").send("hello file"));
         server.get("/about", (req, res) -> res.file("public/index.html")); // serve an HTML page from a route

@@ -2,8 +2,9 @@ package webapp;
 
 import java.sql.*;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Thin JDBC helper with a small connection pool. Works with any JDBC driver on the classpath, e.g.
@@ -17,24 +18,35 @@ public final class Db implements AutoCloseable {
 
     private final String url; private final Properties props;
     private final Connection fixed; // set only for the Db handed to a transaction
-    private final ConcurrentLinkedQueue<Connection> idle;
-    private final AtomicInteger idleCount;
-    private final int maxIdle;
+    private record Idle(Connection conn, long since) {}
+    private static final long VALIDATE_AFTER_IDLE_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long BORROW_TIMEOUT_SECONDS = 30;
+
+    private final ConcurrentLinkedDeque<Idle> idle = new ConcurrentLinkedDeque<>();
+    private final Semaphore permits;
+    private final int maxConnections;
     private volatile boolean closed;
 
-    private Db(String url, Properties props, Connection fixed, int maxIdle) {
-        this.url = url; this.props = props; this.fixed = fixed; this.maxIdle = maxIdle;
-        this.idle = new ConcurrentLinkedQueue<>(); this.idleCount = new AtomicInteger();
+    private Db(String url, Properties props, Connection fixed, int maxConnections) {
+        this.url = url; this.props = props; this.fixed = fixed; this.maxConnections = maxConnections;
+        this.permits = new Semaphore(Math.max(1, maxConnections), true);
     }
 
     public static Db connect(String jdbcUrl) { return connect(jdbcUrl, null, null); }
 
-    /** Opens (and tests) a connection right away so bad URLs or credentials fail fast. */
-    public static Db connect(String jdbcUrl, String user, String password) {
+    /** Opens (and tests) a connection right away so bad URLs or credentials fail fast. At most 10 connections. */
+    public static Db connect(String jdbcUrl, String user, String password) { return connect(jdbcUrl, user, password, 10); }
+
+    /**
+     * Like {@link #connect(String, String, String)} with your own limit of open connections. When all are busy,
+     * callers wait up to 30 s for one to become free. Keep it below the database's own limit (PostgreSQL: 100).
+     */
+    public static Db connect(String jdbcUrl, String user, String password, int maxConnections) {
+        if (maxConnections < 1) throw new IllegalArgumentException("maxConnections must be at least 1");
         Properties p = new Properties();
         if (user != null) p.setProperty("user", user);
         if (password != null) p.setProperty("password", password);
-        Db db = new Db(jdbcUrl, p, null, 10);
+        Db db = new Db(jdbcUrl, p, null, maxConnections);
         try { db.release(db.borrow()); } catch (SQLException e) { throw new DbException(e); }
         return db;
     }
@@ -107,7 +119,7 @@ public final class Db implements AutoCloseable {
                 try { c.rollback(); } catch (SQLException ignored) {}
                 throw t;
             } finally {
-                c.setAutoCommit(true);
+                try { c.setAutoCommit(true); } catch (SQLException ignored) {} // if this fails, release() discards the connection
             }
         } catch (RuntimeException | Error e) { throw e;
         } catch (Exception e) { throw new DbException(e);
@@ -118,8 +130,8 @@ public final class Db implements AutoCloseable {
     public void close() {
         if (fixed != null) return;
         closed = true;
-        Connection c;
-        while ((c = idle.poll()) != null) { idleCount.decrementAndGet(); try { c.close(); } catch (SQLException ignored) {} }
+        Idle i;
+        while ((i = idle.pollLast()) != null) try { i.conn().close(); } catch (SQLException ignored) {}
     }
 
     /** Unchecked wrapper for SQLException and friends. */
@@ -145,26 +157,39 @@ public final class Db implements AutoCloseable {
 
     private Connection borrow() throws SQLException {
         if (closed) throw new SQLException("Db is closed");
-        Connection c;
-        while ((c = idle.poll()) != null) {
-            idleCount.decrementAndGet();
-            if (c.isValid(2)) return c;
-            try { c.close(); } catch (SQLException ignored) {}
+        try {
+            if (!permits.tryAcquire(BORROW_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                throw new SQLException("Timed out after " + BORROW_TIMEOUT_SECONDS + " s waiting for a free database connection (max " + maxConnections
+                    + "). Too much load, or a db call made inside transaction() on the outer Db instead of tx?");
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new SQLException("Interrupted while waiting for a connection", e); }
+        try {
+            Idle i;
+            while ((i = idle.pollLast()) != null) { // most recently used first
+                // Only check connections that sat idle for a while: a check costs a round trip on every query otherwise
+                if (System.nanoTime() - i.since() < VALIDATE_AFTER_IDLE_NANOS || i.conn().isValid(2)) return i.conn();
+                try { i.conn().close(); } catch (SQLException ignored) {}
+            }
+            Connection c = DriverManager.getConnection(url, props);
+            if (url.startsWith("jdbc:sqlite:")) try (Statement st = c.createStatement()) { st.execute("PRAGMA busy_timeout = 5000"); }
+            return c;
+        } catch (SQLException | RuntimeException e) {
+            permits.release();
+            throw e;
         }
-        c = DriverManager.getConnection(url, props);
-        if (url.startsWith("jdbc:sqlite:")) try (Statement st = c.createStatement()) { st.execute("PRAGMA busy_timeout = 5000"); }
-        return c;
     }
 
     private void release(Connection c) {
-        boolean reusable = false;
-        try { reusable = !closed && !c.isClosed() && c.getAutoCommit(); } catch (SQLException ignored) {}
-        if (reusable && idleCount.incrementAndGet() <= maxIdle) {
-            idle.offer(c);
-            if (closed) close(); // close() raced with us: drain again
-            return;
+        try {
+            boolean reusable = false;
+            try { reusable = !closed && !c.isClosed() && c.getAutoCommit(); } catch (SQLException ignored) {}
+            if (reusable) {
+                idle.offerLast(new Idle(c, System.nanoTime()));
+                if (closed) close(); // close() raced with us: drain again
+                return;
+            }
+            try { c.close(); } catch (SQLException ignored) {}
+        } finally {
+            permits.release();
         }
-        if (reusable) idleCount.decrementAndGet();
-        try { c.close(); } catch (SQLException ignored) {}
     }
 }

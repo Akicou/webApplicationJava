@@ -7,7 +7,7 @@ Tiny, dependency-free Java 17+ web library: HTTP routes with path params, WebSoc
 - Every push to `main`: a **GitHub Release** `v2.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
 - Local: `mvn package` → `target/webapp-1.0-SNAPSHOT.jar`
 
-Two jars per release:
+Every release is built only after the test suite passes. Two jars per release:
 - `webapp-x.jar` (~35 KB): the library only. For `Db`, add your JDBC driver jar to the classpath.
 - `webapp-x-all.jar` (~15 MB): library + SQLite, PostgreSQL and MS SQL Server drivers. Use this one if unsure.
 
@@ -62,16 +62,45 @@ Map<String, Object> all = req.toMap();                      // query + form/JSON
 ```
 **Building JSON responses**: `Map.of` refuses `null` and has random key order; use `LinkedHashMap` when that matters. Lists, arrays and nested maps work.
 
-**Automatic 400s**: any `IllegalArgumentException` from a handler, including bad JSON and `Integer.parseInt("x")`, becomes `400 Bad Request`. Anything else becomes `500`.
+**Automatic 400s**: malformed JSON becomes `400 Bad Request`. Any other `IllegalArgumentException` from a handler (e.g. `Integer.parseInt("x")`) also becomes 400, **and its stack trace is printed**, since it may be a bug in your code. Anything else becomes `500`.
+
+**Cookies**
+```java
+res.cookie("session", token);                              // Path=/; HttpOnly; SameSite=Lax (JavaScript can't read it)
+res.cookie("theme", "dark", "Path=/; Max-Age=31536000");   // your own attributes; call cookie() as often as you like
+res.clearCookie("session");
+String token = req.cookie("session");                      // null if absent
+```
+**File uploads** (`<form method="post" enctype="multipart/form-data">`)
+```java
+UploadedFile f = req.file("photo");          // null if no file chosen
+f.fileName(); f.contentType(); f.size(); f.bytes();
+f.saveTo(Path.of("uploads", UUID.randomUUID() + ".jpg"));  // don't build paths from f.fileName(): it comes from the user
+String title = req.form().get("title");      // the other form fields
+```
+**Repeated query params**: `?tag=a&tag=b` → `req.queryAll("tag")` gives `["a","b"]` (`req.query("tag")` gives the last).
+
+## Configuration
+```java
+new WebServer()
+    .allowOrigins("https://my-frontend.example")  // pages allowed to open WebSockets; default: same host+port only; "*" = any
+    .maxConnections(10_000)       // more simultaneous connections get 503
+    .maxBodySize(50_000_000)      // bytes; default 10 MB, larger requests get 413
+    .requestTimeout(30_000)       // ms a client gets to send its headers; slow clients are cut off
+    .wsPingInterval(30_000)       // ms; WebSockets that don't answer a ping are closed
+    .start("127.0.0.1", 8080);    // or start(8080) for all interfaces
+Db db = Db.connect(url, user, pass, 20);  // at most 20 open database connections (default 10)
+```
+Static files and `res.file(...)` are streamed (any size), support browser caching (ETag, 304) and Range requests (video seeking). Requests with both `Content-Length` and `Transfer-Encoding` are rejected, and header values containing line breaks throw (no header injection).
 
 ## API
 | | |
 |---|---|
-| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `ws(path, handler)`, `staticFiles(dir)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
-| `Request` | `method() path() param() query() queryMap() header() headers() body() bodyBytes() json() toMap() ip()` |
+| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `ws(path, handler)`, `staticFiles(dir)`, `allowOrigins(..)`, `maxConnections(n)`, `maxBodySize(n)`, `requestTimeout(ms)`, `wsPingInterval(ms)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
+| `Request` | `method() path() param() query() queryAll() queryMap() header() headers() cookie() cookies() form() file() files() body() bodyBytes() json() toMap() ip()` |
 | `Response` | `status() header() type() send(String/byte[]) html() json(obj) file(path) redirect()` |
 | `WebSocket` | `send(String/byte[]) close() isOpen() request()`; `WebSocket.Handler`: `onOpen onMessage onBinary onClose onError` |
-| `Db` | `Db.connect(url[, user, pass])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `insert` → new id, `transaction(tx -> ...)`, `close()` |
+| `Db` | `Db.connect(url[, user, pass[, maxConnections]])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `insert` → new id, `transaction(tx -> ...)`, `close()` |
 | `Json` | `stringify(Map/List/array/...)`, `parse(String)`, `parseObject(String)` |
 
 Routes are matched in registration order before static files. Path segments: `:name` params, trailing `*` wildcard (`req.param("*")`).
@@ -91,4 +120,4 @@ server.post("/users", (req, res) -> {
 });
 db.transaction(tx -> { tx.update("..."); tx.update("..."); return null; }); // rolls back if anything throws
 ```
-Always pass values as `?` parameters, never by string concatenation (SQL injection). Errors are thrown as `Db.DbException` (unchecked). Connections are pooled and thread-safe.
+Always pass values as `?` parameters, never by string concatenation (SQL injection). Errors are thrown as `Db.DbException` (unchecked). Connections are pooled (max 10 by default) and thread-safe.

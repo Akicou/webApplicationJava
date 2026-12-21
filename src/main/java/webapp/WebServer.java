@@ -1,18 +1,18 @@
 package webapp;
 
 import java.io.*;
-import java.net.Inet6Address;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.net.SocketException;
-import java.net.URLDecoder;
+import java.net.*;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiConsumer;
@@ -34,20 +34,26 @@ public final class WebServer {
 
     private record Route(String method, String[] parts, Handler handler, WebSocket.Handler ws) {}
 
-    private static final int MAX_LINE = 8192, MAX_HEADERS = 100, MAX_BODY = 10 * 1024 * 1024;
+    private static final int MAX_LINE = 8192, MAX_HEADERS = 100;
     private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH);
     private static final Map<Integer, String> REASONS = Map.ofEntries(
-        Map.entry(200, "OK"), Map.entry(201, "Created"), Map.entry(204, "No Content"), Map.entry(301, "Moved Permanently"),
-        Map.entry(302, "Found"), Map.entry(304, "Not Modified"), Map.entry(400, "Bad Request"), Map.entry(401, "Unauthorized"),
-        Map.entry(403, "Forbidden"), Map.entry(404, "Not Found"), Map.entry(405, "Method Not Allowed"),
-        Map.entry(413, "Payload Too Large"), Map.entry(431, "Request Header Fields Too Large"),
-        Map.entry(500, "Internal Server Error"), Map.entry(503, "Service Unavailable"));
+        Map.entry(100, "Continue"), Map.entry(200, "OK"), Map.entry(201, "Created"), Map.entry(204, "No Content"),
+        Map.entry(206, "Partial Content"), Map.entry(301, "Moved Permanently"), Map.entry(302, "Found"),
+        Map.entry(303, "See Other"), Map.entry(304, "Not Modified"), Map.entry(307, "Temporary Redirect"),
+        Map.entry(400, "Bad Request"), Map.entry(401, "Unauthorized"), Map.entry(403, "Forbidden"), Map.entry(404, "Not Found"),
+        Map.entry(405, "Method Not Allowed"), Map.entry(409, "Conflict"), Map.entry(413, "Payload Too Large"),
+        Map.entry(416, "Range Not Satisfiable"), Map.entry(422, "Unprocessable Content"), Map.entry(429, "Too Many Requests"),
+        Map.entry(431, "Request Header Fields Too Large"), Map.entry(500, "Internal Server Error"), Map.entry(503, "Service Unavailable"));
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final List<Path> staticDirs = new CopyOnWriteArrayList<>();
-    private final ExecutorService pool = Executors.newCachedThreadPool(r -> { Thread t = new Thread(r, "webserver-worker"); t.setDaemon(true); return t; });
+    private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
+    private final ExecutorService pool = newPool();
     private volatile Consumer<String> logger = System.out::println;
     private volatile ServerSocket server;
+    private volatile Set<String> allowedOrigins = Set.of(); // empty = same origin only
+    private volatile int maxConnections = 10_000, requestTimeoutMs = 30_000, wsPingIntervalMs = 30_000;
+    private volatile long maxBodySize = 10L * 1024 * 1024;
 
     public WebServer get(String path, Handler h) { return route("GET", path, h); }
     public WebServer post(String path, Handler h) { return route("POST", path, h); }
@@ -70,8 +76,29 @@ public final class WebServer {
     /** Serves files from a folder for GET/HEAD requests no route matched; a directory (e.g. "/") serves its index.html. */
     public WebServer staticFiles(String dir) { staticDirs.add(Path.of(dir).toAbsolutePath().normalize()); return this; }
 
-    /** Sets the access-log sink (default System.out). Lines use Apache combined log format. */
+    /** Sets the log sink for access logs and the ready message (default System.out, null = off). Apache combined format. */
     public WebServer logger(Consumer<String> logger) { this.logger = logger == null ? s -> {} : logger; return this; }
+
+    /**
+     * Web pages allowed to open WebSockets, e.g. {@code "https://example.com"}, or {@code "*"} for any.
+     * By default only pages from this server itself (same host and port) may connect. Clients that send no Origin
+     * header (non-browser programs) are always allowed.
+     */
+    public WebServer allowOrigins(String... origins) {
+        Set<String> s = new HashSet<>();
+        for (String o : origins) s.add(stripSlash(o).toLowerCase(Locale.ROOT));
+        allowedOrigins = Set.copyOf(s);
+        return this;
+    }
+
+    /** Maximum simultaneous connections (HTTP and WebSocket); more get 503. Default 10000. */
+    public WebServer maxConnections(int n) { maxConnections = n; return this; }
+    /** Maximum request body size in bytes; larger requests get 413. Default 10 MB. */
+    public WebServer maxBodySize(long bytes) { maxBodySize = bytes; return this; }
+    /** Time a client gets to send the request line and headers. Default 30 s. Slower clients are disconnected. */
+    public WebServer requestTimeout(int millis) { requestTimeoutMs = millis; return this; }
+    /** Idle time after which WebSockets are pinged; no answer within the same time closes them. Default 30 s. */
+    public WebServer wsPingInterval(int millis) { wsPingIntervalMs = millis; return this; }
 
     /** Listens on all network interfaces (0.0.0.0), reachable from other machines. */
     public WebServer start(int port) throws IOException { return start("0.0.0.0", port); }
@@ -82,7 +109,7 @@ public final class WebServer {
      */
     public WebServer start(String host, int port) throws IOException {
         InetAddress addr = InetAddress.getByName(host);
-        server = new ServerSocket(port, 50, addr);
+        server = new ServerSocket(port, 128, addr);
         Thread t = new Thread(this::acceptLoop, "webserver-accept");
         t.start();
         String shown = addr.isAnyLocalAddress() ? "localhost" : addr instanceof Inet6Address ? "[" + addr.getHostAddress() + "]" : addr.getHostAddress();
@@ -92,58 +119,81 @@ public final class WebServer {
 
     public int port() { return server.getLocalPort(); }
 
+    /** Stops accepting, closes all open connections (WebSockets get onClose) and stops worker threads. */
     public void stop() {
         try { if (server != null) server.close(); } catch (IOException ignored) {}
-        pool.shutdownNow();
+        for (Socket s : openSockets) try { s.close(); } catch (IOException ignored) {}
+        pool.shutdown();
+    }
+
+    private static ExecutorService newPool() {
+        try { // Java 21+: one cheap virtual thread per connection
+            return (ExecutorService) Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            return Executors.newCachedThreadPool(r -> { Thread t = new Thread(r, "webserver-worker"); t.setDaemon(true); return t; });
+        }
     }
 
     private void acceptLoop() {
         ServerSocket ss = server;
         while (!ss.isClosed()) {
-            try {
-                Socket s = ss.accept();
-                try { pool.execute(() -> serve(s)); } catch (RejectedExecutionException e) { s.close(); }
-            } catch (IOException e) {
-                if (!ss.isClosed()) e.printStackTrace();
-            }
+            Socket s;
+            try { s = ss.accept(); } catch (IOException e) { if (!ss.isClosed()) e.printStackTrace(); continue; }
+            if (openSockets.size() >= maxConnections) { reject(s); continue; }
+            openSockets.add(s);
+            try { pool.execute(() -> serve(s)); }
+            catch (RejectedExecutionException e) { openSockets.remove(s); try { s.close(); } catch (IOException ignored) {} }
         }
+    }
+
+    private static void reject(Socket s) {
+        try (s) {
+            s.setSoTimeout(1000);
+            s.getOutputStream().write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\nConnection: close\r\nRetry-After: 1\r\n\r\nService Unavailable".getBytes(StandardCharsets.ISO_8859_1));
+        } catch (IOException ignored) {}
     }
 
     private void serve(Socket s) {
         String ip = s.getInetAddress().getHostAddress();
         try (s) {
-            s.setSoTimeout(30_000);
+            s.setSoTimeout(requestTimeoutMs);
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = new BufferedOutputStream(s.getOutputStream());
             while (true) {
-                String line = readLine(in);
-                if (line == null) return;
+                int first = in.read(); // idle keep-alive wait: bounded by the socket timeout
+                if (first < 0) return;
+                long deadline = System.nanoTime() + requestTimeoutMs * 1_000_000L;
+                String line = readLine(in, first, deadline);
                 if (line.isEmpty()) continue;
                 ZonedDateTime time = ZonedDateTime.now();
                 Request req = null;
                 Response res = new Response();
-                boolean keepAlive = false;
+                boolean keepAlive = false, inHandler = false, reading = true;
+                long[] fileRange = null;
                 try {
                     String[] rl = line.split(" ");
                     if (rl.length != 3 || !rl[2].startsWith("HTTP/") || !rl[1].startsWith("/") && !rl[1].equals("*")) throw new HttpError(400, "Bad Request");
                     Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
                     for (int n = 0; ; n++) {
-                        String h = readLine(in);
-                        if (h == null) return;
+                        String h = readLine(in, in.read(), deadline);
                         if (h.isEmpty()) break;
                         int c = h.indexOf(':');
                         if (c <= 0 || n >= MAX_HEADERS) throw new HttpError(c <= 0 ? 400 : 431, c <= 0 ? "Bad Request" : "Too Many Headers");
                         headers.merge(h.substring(0, c).trim(), h.substring(c + 1).trim(), (a, b) -> a + ", " + b);
                     }
-                    byte[] body;
-                    if (headers.getOrDefault("Transfer-Encoding", "").toLowerCase(Locale.ROOT).contains("chunked")) body = readChunked(in);
-                    else {
-                        long len = Long.parseLong(headers.getOrDefault("Content-Length", "0").trim());
-                        if (len < 0) throw new HttpError(400, "Bad Content-Length");
-                        if (len > MAX_BODY) throw new HttpError(413, "Payload Too Large");
-                        body = readN(in, (int) len);
+                    boolean chunked = headers.getOrDefault("Transfer-Encoding", "").toLowerCase(Locale.ROOT).contains("chunked");
+                    if (chunked && headers.containsKey("Content-Length")) throw new HttpError(400, "Both Content-Length and Transfer-Encoding");
+                    long len = chunked ? 0 : Long.parseLong(headers.getOrDefault("Content-Length", "0").trim());
+                    if (len < 0) throw new HttpError(400, "Bad Content-Length");
+                    if (len > maxBodySize) throw new HttpError(413, "Payload Too Large");
+                    if ("100-continue".equalsIgnoreCase(headers.get("Expect"))) { // client waits for our go before sending the body
+                        out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        out.flush();
                     }
+                    long bodyDeadline = System.nanoTime() + (requestTimeoutMs + (chunked ? maxBodySize : len) / 16) * 1_000_000L; // >= 16 KB/s
+                    byte[] body = chunked ? readChunked(in, bodyDeadline) : readN(in, (int) len, bodyDeadline);
                     req = new Request(rl[0].toUpperCase(Locale.ROOT), rl[1], rl[2], headers, body, ip);
+                    reading = false;
                     String conn = headers.getOrDefault("Connection", "").toLowerCase(Locale.ROOT);
                     keepAlive = req.version.equals("HTTP/1.1") ? !conn.contains("close") : conn.contains("keep-alive");
 
@@ -152,29 +202,37 @@ public final class WebServer {
                         if (r != null) { upgrade(s, in, out, req, r.ws, time); return; }
                     }
                     Route r = match(req, false);
-                    if (r != null) r.handler.handle(req, res);
+                    if (r != null) { inHandler = true; r.handler.handle(req, res); inHandler = false; }
                     else if (!serveStatic(req, res)) throw new HttpError(404, "Not Found");
+                    if (res.file != null) fileRange = prepareFile(req, res);
                 } catch (HttpError e) {
                     res = new Response().status(e.status).send(e.getMessage() == null ? "" : e.getMessage());
                     if (req == null) keepAlive = false;
+                } catch (Json.JsonException e) { // malformed client JSON: the client's fault
+                    res = new Response().status(400).send("Bad Request: " + e.getMessage());
                 } catch (IllegalArgumentException e) {
+                    if (inHandler) { // could be a bug in the handler: answer 400 but make it visible
+                        System.err.println("400 Bad Request for " + line + " caused by an exception in the handler:");
+                        e.printStackTrace();
+                    }
                     res = new Response().status(400).send("Bad Request");
                     if (req == null) keepAlive = false;
                 } catch (IOException e) {
-                    if (req == null) throw e;
+                    if (reading) return; // reading the request failed: client too slow or gone
                     e.printStackTrace();
                     res = new Response().status(500).send("Internal Server Error");
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    if (e instanceof VirtualMachineError && !(e instanceof StackOverflowError)) throw (Error) e;
                     e.printStackTrace();
                     res = new Response().status(500).send("Internal Server Error");
                 }
-                write(out, req, res, keepAlive);
-                log(ip, time, line, res.status, req != null && req.method.equals("HEAD") ? 0 : res.body.length, req);
+                long sent = write(out, req, res, keepAlive, fileRange);
+                log(ip, time, line, res.status, sent, req);
                 if (!keepAlive) return;
             }
-        } catch (SocketException | EOFException | java.net.SocketTimeoutException | HttpError ignored) {
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException | HttpError ignored) {
+        } finally {
+            openSockets.remove(s);
         }
     }
 
@@ -218,34 +276,119 @@ public final class WebServer {
         return false;
     }
 
+    /** Adds caching headers, answers conditional (304) and Range (206/416) requests. Returns {start, length} to stream, or null. */
+    private static long[] prepareFile(Request req, Response res) throws IOException {
+        Path f = res.file;
+        long size = Files.size(f), mtime = Files.getLastModifiedTime(f).toMillis();
+        String etag = "W/\"" + Long.toHexString(size) + "-" + Long.toHexString(mtime) + "\"";
+        res.header("ETag", etag).header("Accept-Ranges", "bytes")
+           .header("Last-Modified", DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(mtime).atZone(ZoneOffset.UTC)));
+        if (res.header("Cache-Control") == null) res.header("Cache-Control", "no-cache"); // revalidate: edits show up immediately
+        if (res.status != 200) return new long[]{0, size};
+        String inm = req.header("If-None-Match");
+        if (inm != null ? etagMatches(inm, etag) : notModified(req.header("If-Modified-Since"), mtime)) { res.status(304); return null; }
+        String range = req.header("Range"), ifRange = req.header("If-Range");
+        if (range != null && range.startsWith("bytes=") && !range.contains(",") && (ifRange == null || ifRange.equals(etag))) {
+            String spec = range.substring(6).trim();
+            int dash = spec.indexOf('-');
+            try {
+                if (dash < 0) throw new NumberFormatException();
+                String a = spec.substring(0, dash).trim(), b = spec.substring(dash + 1).trim();
+                long start, end;
+                if (a.isEmpty()) { long n = Long.parseLong(b); if (n <= 0) return unsatisfiable(res, size); start = Math.max(0, size - n); end = size - 1; }
+                else {
+                    start = Long.parseLong(a);
+                    if (start < 0) throw new NumberFormatException();
+                    if (start >= size) return unsatisfiable(res, size);
+                    end = b.isEmpty() ? size - 1 : Long.parseLong(b);
+                    if (end < start) throw new NumberFormatException();
+                    end = Math.min(end, size - 1);
+                }
+                res.status(206).header("Content-Range", "bytes " + start + "-" + end + "/" + size);
+                return new long[]{start, end - start + 1};
+            } catch (NumberFormatException ignored) { /* malformed Range: send the whole file */ }
+        }
+        return new long[]{0, size};
+    }
+
+    private static long[] unsatisfiable(Response res, long size) {
+        res.status(416).header("Content-Range", "bytes */" + size).send(new byte[0]);
+        return null;
+    }
+
+    private static boolean etagMatches(String header, String etag) {
+        String bare = etag.substring(2);
+        for (String t : header.split(",")) {
+            t = t.trim();
+            if (t.equals("*") || t.equals(etag) || t.equals(bare)) return true;
+        }
+        return false;
+    }
+
+    private static boolean notModified(String ims, long mtime) {
+        if (ims == null) return false;
+        try { return mtime / 1000 <= ZonedDateTime.parse(ims, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond(); }
+        catch (DateTimeParseException e) { return false; }
+    }
+
+    private boolean originAllowed(String origin, String host) {
+        String o = stripSlash(origin).toLowerCase(Locale.ROOT);
+        Set<String> allowed = allowedOrigins;
+        if (allowed.contains("*") || allowed.contains(o)) return true;
+        if (!allowed.isEmpty() || host == null) return false;
+        try { String auth = new URI(o).getRawAuthority(); return auth != null && auth.equalsIgnoreCase(host.trim()); }
+        catch (URISyntaxException e) { return false; }
+    }
+
+    private static String stripSlash(String s) { return s.endsWith("/") ? s.substring(0, s.length() - 1) : s; }
+
     private void upgrade(Socket s, InputStream in, OutputStream out, Request req, WebSocket.Handler h, ZonedDateTime time) throws Exception {
         String key = req.header("Sec-WebSocket-Key");
         if (key == null) throw new HttpError(400, "Missing Sec-WebSocket-Key");
+        String origin = req.header("Origin");
+        if (origin != null && !originAllowed(origin, req.header("Host"))) throw new HttpError(403, "Origin not allowed");
         String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
             .digest((key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.ISO_8859_1)));
         out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
         log(req.ip, time, req.method + " " + req.target + " " + req.version, 101, 0, req);
-        s.setSoTimeout(0);
+        s.setSoTimeout(wsPingIntervalMs);
         new WebSocket(s, out, req).run(h, in);
     }
 
-    private static void write(OutputStream out, Request req, Response res, boolean keepAlive) throws IOException {
+    private static long write(OutputStream out, Request req, Response res, boolean keepAlive, long[] fileRange) throws IOException {
         boolean noBody = res.status < 200 || res.status == 204 || res.status == 304;
+        boolean streamFile = fileRange != null && res.file != null;
+        long len = streamFile ? fileRange[1] : res.body.length;
         StringBuilder sb = new StringBuilder("HTTP/1.1 ").append(res.status).append(' ').append(REASONS.getOrDefault(res.status, "")).append("\r\n");
-        res.headers.putIfAbsent("Date", DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(java.time.ZoneOffset.UTC)));
+        if (res.header("Date") == null) res.header("Date", DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)));
         if (!noBody) {
-            res.headers.put("Content-Length", String.valueOf(res.body.length));
-            if (res.body.length > 0) res.headers.putIfAbsent("Content-Type", "application/octet-stream");
-        } else res.headers.remove("Content-Length");
-        res.headers.put("Connection", keepAlive ? "keep-alive" : "close");
-        res.headers.forEach((k, v) -> sb.append(k).append(": ").append(v).append("\r\n"));
+            res.header("Content-Length", String.valueOf(len));
+            if (len > 0 && res.header("Content-Type") == null) res.header("Content-Type", "application/octet-stream");
+        } else res.removeHeader("Content-Length");
+        res.header("Connection", keepAlive ? "keep-alive" : "close");
+        res.headers.forEach((k, vs) -> { for (String v : vs) sb.append(k).append(": ").append(v).append("\r\n"); });
         out.write(sb.append("\r\n").toString().getBytes(StandardCharsets.ISO_8859_1));
-        if (!noBody && (req == null || !req.method.equals("HEAD"))) out.write(res.body);
+        long sent = 0;
+        if (!noBody && (req == null || !req.method.equals("HEAD"))) {
+            if (streamFile) {
+                try (FileChannel ch = FileChannel.open(res.file)) {
+                    InputStream fin = Channels.newInputStream(ch.position(fileRange[0]));
+                    byte[] buf = new byte[64 * 1024];
+                    while (sent < len) {
+                        int n = fin.read(buf, 0, (int) Math.min(buf.length, len - sent));
+                        if (n < 0) throw new EOFException("File shrank while sending: " + res.file);
+                        out.write(buf, 0, n);
+                        sent += n;
+                    }
+                }
+            } else { out.write(res.body); sent = res.body.length; }
+        }
         out.flush();
+        return sent;
     }
 
-    private void log(String ip, ZonedDateTime time, String requestLine, int status, int bytes, Request req) {
+    private void log(String ip, ZonedDateTime time, String requestLine, int status, long bytes, Request req) {
         String ref = req == null ? null : req.header("Referer"), ua = req == null ? null : req.header("User-Agent");
         logger.accept(ip + " - - [" + LOG_TIME.format(time) + "] \"" + esc(requestLine) + "\" " + status + " " + (bytes == 0 ? "-" : bytes)
             + " \"" + (ref == null ? "-" : esc(ref)) + "\" \"" + (ua == null ? "-" : esc(ua)) + "\"");
@@ -258,41 +401,48 @@ public final class WebServer {
     /** Percent-decodes a path segment ('+' stays '+'). */
     private static String decode(String s) { return URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8); }
 
-    private static String readLine(InputStream in) throws IOException {
+    /** Reads one line (first byte already read); throws SocketTimeoutException past the deadline, EOFException at end of stream. */
+    private static String readLine(InputStream in, int c, long deadline) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        int c;
-        while ((c = in.read()) != '\n') {
-            if (c < 0) return null;
+        while (c != '\n') {
+            if (c < 0) throw new EOFException();
+            if (System.nanoTime() > deadline) throw new SocketTimeoutException("Request took too long");
             if (b.size() >= MAX_LINE) throw new HttpError(431, "Line Too Long");
             b.write(c);
+            c = in.read();
         }
         byte[] a = b.toByteArray();
         int n = a.length > 0 && a[a.length - 1] == '\r' ? a.length - 1 : a.length;
         return new String(a, 0, n, StandardCharsets.ISO_8859_1);
     }
 
-    private static byte[] readN(InputStream in, int n) throws IOException {
-        byte[] b = in.readNBytes(n);
-        if (b.length < n) throw new EOFException();
+    private static byte[] readN(InputStream in, int n, long deadline) throws IOException {
+        byte[] b = new byte[n];
+        int off = 0;
+        while (off < n) {
+            if (System.nanoTime() > deadline) throw new SocketTimeoutException("Body upload too slow");
+            int r = in.read(b, off, Math.min(n - off, 64 * 1024));
+            if (r < 0) throw new EOFException();
+            off += r;
+        }
         return b;
     }
 
-    private static byte[] readChunked(InputStream in) throws IOException {
+    private byte[] readChunked(InputStream in, long deadline) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         while (true) {
-            String l = readLine(in);
-            if (l == null) throw new EOFException();
+            String l = readLine(in, in.read(), deadline);
             int semi = l.indexOf(';');
             int n = Integer.parseInt((semi < 0 ? l : l.substring(0, semi)).trim(), 16);
             if (n < 0) throw new HttpError(400, "Bad Chunk");
             if (n == 0) {
                 String t;
-                do { t = readLine(in); } while (t != null && !t.isEmpty());
+                do { t = readLine(in, in.read(), deadline); } while (!t.isEmpty());
                 return b.toByteArray();
             }
-            if (b.size() + (long) n > MAX_BODY) throw new HttpError(413, "Payload Too Large");
-            b.write(readN(in, n));
-            readLine(in);
+            if (b.size() + (long) n > maxBodySize) throw new HttpError(413, "Payload Too Large");
+            b.write(readN(in, n, deadline));
+            readLine(in, in.read(), deadline);
         }
     }
 }

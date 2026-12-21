@@ -2,8 +2,10 @@ package webapp;
 
 import java.io.*;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** A server-side WebSocket connection (RFC 6455). Sending is thread-safe. */
 public final class WebSocket {
@@ -20,6 +22,7 @@ public final class WebSocket {
     private final Socket socket;
     private final OutputStream out;
     private final Request request;
+    private final ReentrantLock sendLock = new ReentrantLock();
     private volatile boolean open = true;
     private volatile int code = 1006;
     private volatile String reason = "";
@@ -48,16 +51,18 @@ public final class WebSocket {
         try { socket.close(); } catch (IOException ignored) {}
     }
 
-    private synchronized void frame(int opcode, byte[] p) {
-        if (!open) throw new UncheckedIOException(new IOException("WebSocket is closed"));
+    private void frame(int opcode, byte[] p) {
+        sendLock.lock();
         try {
+            if (!open) throw new UncheckedIOException(new IOException("WebSocket is closed"));
             out.write(0x80 | opcode);
             if (p.length < 126) out.write(p.length);
             else if (p.length <= 0xFFFF) { out.write(126); out.write(p.length >> 8); out.write(p.length); }
             else { out.write(127); for (int i = 7; i >= 0; i--) out.write((int) ((long) p.length >> (8 * i))); }
             out.write(p);
             out.flush();
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+        } catch (IOException e) { throw new UncheckedIOException(e);
+        } finally { sendLock.unlock(); }
     }
 
     void run(Handler h, InputStream input) {
@@ -66,9 +71,18 @@ public final class WebSocket {
             h.onOpen(this);
             ByteArrayOutputStream msg = new ByteArrayOutputStream();
             int msgOp = 0;
+            boolean awaitingPong = false;
             while (open) {
-                int b0 = in.read();
+                int b0;
+                try { b0 = in.read(); } // the socket timeout is the ping interval
+                catch (SocketTimeoutException idle) {
+                    if (awaitingPong) break; // no answer to our ping: the peer is gone
+                    frame(9, new byte[0]);
+                    awaitingPong = true;
+                    continue;
+                }
                 if (b0 < 0) break;
+                awaitingPong = false;
                 int b1 = in.readUnsignedByte();
                 boolean fin = (b0 & 0x80) != 0;
                 int op = b0 & 0x0F;

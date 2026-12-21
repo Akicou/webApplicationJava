@@ -3,6 +3,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*", "V*"]
+    paths-ignore: ["**.md"]
   pull_request:
   release:
     types: [published]
@@ -23,7 +24,8 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then V="${GITHUB_REF_NAME#[vV]}"; else V="2.0.${{ github.run_number }}"; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
-      - run: mvn -B package -Drevision=${{ steps.v.outputs.version }}
+      - name: Build and test (no release if a test fails)
+        run: mvn -B package -Drevision=${{ steps.v.outputs.version }}
       - name: Compile examples
         run: javac -cp target/webapp-${{ steps.v.outputs.version }}-all.jar -d target/examples examples/App.java
       - uses: actions/upload-artifact@v4

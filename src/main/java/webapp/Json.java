@@ -10,9 +10,18 @@ import java.util.regex.Pattern;
 public final class Json {
     private Json() {}
 
-    public static String stringify(Object o) { StringBuilder sb = new StringBuilder(); write(sb, o); return sb.toString(); }
+    /** Maximum nesting of objects/arrays, guarding against stack overflows and cyclic references. */
+    public static final int MAX_DEPTH = 1000;
 
-    private static void write(StringBuilder sb, Object o) {
+    /** Thrown for malformed JSON. A client error: the server answers 400 without logging a stack trace. */
+    public static class JsonException extends IllegalArgumentException {
+        public JsonException(String message) { super(message); }
+    }
+
+    public static String stringify(Object o) { StringBuilder sb = new StringBuilder(); write(sb, o, 0); return sb.toString(); }
+
+    private static void write(StringBuilder sb, Object o, int depth) {
+        if (depth > MAX_DEPTH) throw new IllegalArgumentException("JSON nested deeper than " + MAX_DEPTH + " levels (cyclic reference?)");
         if (o == null) sb.append("null");
         else if (o instanceof CharSequence || o instanceof Character) str(sb, o.toString());
         else if (o instanceof Double d && (d.isNaN() || d.isInfinite()) || o instanceof Float f && (f.isNaN() || f.isInfinite())) sb.append("null");
@@ -21,16 +30,16 @@ public final class Json {
             sb.append('{'); boolean first = true;
             for (Map.Entry<?, ?> e : m.entrySet()) {
                 if (!first) sb.append(','); first = false;
-                str(sb, String.valueOf(e.getKey())); sb.append(':'); write(sb, e.getValue());
+                str(sb, String.valueOf(e.getKey())); sb.append(':'); write(sb, e.getValue(), depth + 1);
             }
             sb.append('}');
         } else if (o instanceof Iterable<?> it) {
             sb.append('['); boolean first = true;
-            for (Object v : it) { if (!first) sb.append(','); first = false; write(sb, v); }
+            for (Object v : it) { if (!first) sb.append(','); first = false; write(sb, v, depth + 1); }
             sb.append(']');
         } else if (o.getClass().isArray()) {
             sb.append('[');
-            for (int i = 0, n = Array.getLength(o); i < n; i++) { if (i > 0) sb.append(','); write(sb, Array.get(o, i)); }
+            for (int i = 0, n = Array.getLength(o); i < n; i++) { if (i > 0) sb.append(','); write(sb, Array.get(o, i), depth + 1); }
             sb.append(']');
         } else str(sb, o.toString());
     }
@@ -64,15 +73,15 @@ public final class Json {
     public static Map<String, Object> parseObject(String s) {
         Object v = parse(s);
         if (v instanceof Map) return (Map<String, Object>) v;
-        throw new IllegalArgumentException("JSON is not an object");
+        throw new JsonException("JSON is not an object");
     }
 
     private static final Pattern NUM = Pattern.compile("-?(?:0|[1-9]\\d*)(\\.\\d+)?([eE][+-]?\\d+)?");
 
     private static final class P {
-        final String s; int i;
+        final String s; int i, depth;
         P(String s) { this.s = s; }
-        IllegalArgumentException err() { return new IllegalArgumentException("Invalid JSON at index " + i); }
+        JsonException err() { return new JsonException("Invalid JSON at index " + i); }
         void ws() { while (i < s.length() && " \t\r\n".indexOf(s.charAt(i)) >= 0) i++; }
         char peek() { ws(); if (i >= s.length()) throw err(); return s.charAt(i); }
         void expect(char c) { if (peek() != c) throw err(); i++; }
@@ -80,16 +89,19 @@ public final class Json {
 
         Object val() {
             char c = peek();
+            if ((c == '{' || c == '[') && ++depth > MAX_DEPTH) throw new JsonException("JSON nested deeper than " + MAX_DEPTH + " levels");
             if (c == '{') {
                 i++; Map<String, Object> m = new LinkedHashMap<>();
-                if (peek() == '}') { i++; return m; }
+                if (peek() == '}') { i++; depth--; return m; }
                 do { if (peek() != '"') throw err(); String k = str(); expect(':'); m.put(k, val()); } while (next(',', '}'));
+                depth--;
                 return m;
             }
             if (c == '[') {
                 i++; List<Object> l = new ArrayList<>();
-                if (peek() == ']') { i++; return l; }
+                if (peek() == ']') { i++; depth--; return l; }
                 do l.add(val()); while (next(',', ']'));
+                depth--;
                 return l;
             }
             if (c == '"') return str();
