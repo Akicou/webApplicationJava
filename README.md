@@ -7,6 +7,10 @@ Tiny, dependency-free Java 17+ web library: HTTP routes with path params, WebSoc
 - Every push to `main`: a **GitHub Release** `v1.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
 - Local: `mvn package` → `target/webapp-1.0-SNAPSHOT.jar`
 
+Two jars per release:
+- `webapp-x.jar` (~35 KB): the library only. For `Db`, add your JDBC driver jar to the classpath.
+- `webapp-x-all.jar` (~15 MB): library + SQLite, PostgreSQL and MS SQL Server drivers. Use this one if unsure.
+
 ## Example
 ```java
 import io.github.akicou.webapp.*;
@@ -34,6 +38,24 @@ Log line: `127.0.0.1 - - [21/Dec/2026:06:41:35 +0000] "GET / HTTP/1.1" 200 14 "-
 | `Request` | `method() path() param() query() queryMap() header() headers() body() bodyBytes() json() toMap() ip()` |
 | `Response` | `status() header() type() send(String/byte[]) html() json(obj) file(path) redirect()` |
 | `WebSocket` | `send(String/byte[]) close() isOpen() request()`; `WebSocket.Handler`: `onOpen onMessage onBinary onClose onError` |
+| `Db` | `Db.connect(url[, user, pass])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `transaction(tx -> ...)`, `close()` |
 | `Json` | `stringify(Map/List/array/...)`, `parse(String)`, `parseObject(String)` |
 
 Routes are matched in registration order before static files. Path segments: `:name` params, trailing `*` wildcard (`req.param("*")`).
+
+## Database
+```java
+Db db = Db.connect("jdbc:sqlite:app.db");
+// Db.connect("jdbc:postgresql://localhost:5432/mydb", "user", "pass");
+// Db.connect("jdbc:sqlserver://localhost:1433;databaseName=mydb;encrypt=false", "sa", "pass");
+
+db.update("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name VARCHAR(100))");
+server.get("/users/:id", (req, res) -> res.json(db.queryOne("SELECT * FROM users WHERE id = ?", Integer.parseInt(req.param("id")))));
+server.post("/users", (req, res) -> {
+    Map<String, Object> body = req.toMap();
+    db.update("INSERT INTO users (name) VALUES (?)", body.get("name"));
+    res.status(201).json(body);
+});
+db.transaction(tx -> { tx.update("..."); tx.update("..."); return null; }); // rolls back if anything throws
+```
+Always pass values as `?` parameters, never by string concatenation (SQL injection). Errors are thrown as `Db.DbException` (unchecked). Connections are pooled and thread-safe.
