@@ -218,4 +218,53 @@ server.post("/users", (req, res) -> {
 });
 db.transaction(tx -> { tx.update("..."); tx.update("..."); return null; }); // rolls back if anything throws
 ```
+**Iterating over multiple rows**
+
+`db.query(...)` returns a `List<Map<String, Object>>`: one Map per row, column name to value, in the order of your `ORDER BY`.
+```java
+List<Map<String, Object>> rows = db.query(
+    "SELECT id, username, score, last_login FROM users WHERE score >= ? ORDER BY score DESC", 10);
+
+if (rows.isEmpty()) System.out.println("no users found");
+System.out.println(rows.size() + " users");
+
+for (Map<String, Object> row : rows) {
+    int id = ((Number) row.get("id")).intValue();        // numbers: cast to Number, then convert (Integer/Long vary by driver)
+    String name = (String) row.get("username");
+    double score = ((Number) row.get("score")).doubleValue();
+    Object lastLogin = row.get("last_login");            // NULL in the database -> null here: check before casting
+    System.out.println(id + ": " + name + " " + score + (lastLogin == null ? " (never logged in)" : " last seen " + lastLogin));
+}
+
+// Build your own result while iterating, e.g. a ranked leaderboard
+List<Map<String, Object>> leaderboard = new ArrayList<>();
+int rank = 1;
+for (Map<String, Object> row : rows) {
+    Map<String, Object> entry = new LinkedHashMap<>();
+    entry.put("rank", rank++);
+    entry.put("name", row.get("username"));
+    entry.put("score", row.get("score"));
+    leaderboard.add(entry);
+}
+
+// Collect one column
+List<String> names = new ArrayList<>();
+for (Map<String, Object> row : rows) names.add((String) row.get("username"));
+// same with streams: rows.stream().map(r -> (String) r.get("username")).toList();
+
+// Turn rows into your own type
+record User(int id, String name) {}
+List<User> users = new ArrayList<>();
+for (Map<String, Object> row : rows) users.add(new User(((Number) row.get("id")).intValue(), (String) row.get("username")));
+```
+In routes, rows can go straight to JSON, and `LIMIT`/`OFFSET` keeps big tables from being loaded all at once:
+```java
+server.get("/leaderboard", (req, res) -> res.json(db.query("SELECT username, score FROM users ORDER BY score DESC LIMIT 10")));
+
+server.get("/users", (req, res) -> {                     // /users?page=2
+    int page = Math.max(1, Integer.parseInt(Objects.requireNonNullElse(req.query("page"), "1")));
+    res.json(db.query("SELECT id, username FROM users ORDER BY id LIMIT ? OFFSET ?", 20, (page - 1) * 20));
+});
+```
+
 Always pass values as `?` parameters, never by string concatenation (SQL injection). Errors are thrown as `Db.DbException` (unchecked). Connections are pooled (max 10 by default) and thread-safe.
