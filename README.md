@@ -80,6 +80,50 @@ String title = req.form().get("title");      // the other form fields
 ```
 **Repeated query params**: `?tag=a&tag=b` → `req.queryAll("tag")` gives `["a","b"]` (`req.query("tag")` gives the last).
 
+**WebSocket: client IP, JSON messages, broadcast**
+```java
+Set<WebSocket> clients = ConcurrentHashMap.newKeySet();   // java.util.concurrent.ConcurrentHashMap
+
+server.ws("/ws/game", new WebSocket.Handler() {
+    @Override public void onOpen(WebSocket ws) {
+        clients.add(ws);
+        String ip = ws.request().ip();                     // IP of the client (behind a proxy: check X-Forwarded-For)
+        String name = ws.request().query("name");          // from ws://host/ws/game?name=Ann
+        System.out.println(name + " connected from " + ip);
+    }
+
+    @Override public void onMessage(WebSocket ws, String text) {
+        Map<String, Object> msg;
+        try {
+            msg = Json.parseObject(text);                  // {"type":"guess","word":"apple"}
+        } catch (Json.JsonException e) {
+            ws.send(Json.stringify(Map.of("type", "error", "message", "invalid JSON")));
+            return;
+        }
+        switch (String.valueOf(msg.get("type"))) {
+            case "guess" -> {
+                String word = Objects.toString(msg.get("word"), "");
+                ws.send(Json.stringify(Map.of("type", "result", "word", word, "ip", ws.request().ip())));
+            }
+            case "chat" -> {                               // send to everyone connected
+                String out = Json.stringify(Map.of("type", "chat", "text", Objects.toString(msg.get("text"), "")));
+                for (WebSocket c : clients) if (c.isOpen()) c.send(out);
+            }
+            default -> ws.send(Json.stringify(Map.of("type", "error", "message", "unknown type")));
+        }
+    }
+
+    @Override public void onClose(WebSocket ws, int code, String reason) { clients.remove(ws); }
+});
+```
+Browser side:
+```js
+const ws = new WebSocket(`ws://${location.host}/ws/game?name=Ann`);
+ws.onopen = () => ws.send(JSON.stringify({ type: "guess", word: "apple" }));
+ws.onmessage = (e) => console.log(JSON.parse(e.data));   // {type: "result", word: "apple", ip: "..."}
+```
+If the page is not served by this server (e.g. VS Code Live Server on port 5500), allow it: `server.allowOrigins("http://127.0.0.1:5500")`.
+
 ## Configuration
 ```java
 new WebServer()
