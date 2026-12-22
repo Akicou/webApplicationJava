@@ -107,7 +107,7 @@ server.ws("/ws/game", new WebSocket.Handler() {
             }
             case "chat" -> {                               // send to everyone connected
                 String out = Json.stringify(Map.of("type", "chat", "text", Objects.toString(msg.get("text"), "")));
-                for (WebSocket c : clients) if (c.isOpen()) c.send(out);
+                for (WebSocket c : clients) trySend(c, out);  // trySend: see the next example
             }
             default -> ws.send(Json.stringify(Map.of("type", "error", "message", "unknown type")));
         }
@@ -123,6 +123,60 @@ ws.onopen = () => ws.send(JSON.stringify({ type: "guess", word: "apple" }));
 ws.onmessage = (e) => console.log(JSON.parse(e.data));   // {type: "result", word: "apple", ip: "..."}
 ```
 If the page is not served by this server (e.g. VS Code Live Server on port 5500), allow it: `server.allowOrigins("http://127.0.0.1:5500")`.
+
+**WebSocket: sending to specific clients (by name, rooms, from an HTTP route)**
+
+Keep your own maps from names/rooms to connections:
+```java
+Map<String, WebSocket> online = new ConcurrentHashMap<>();        // name -> connection
+Map<String, Set<WebSocket>> rooms = new ConcurrentHashMap<>();    // room -> connections
+
+server.ws("/ws/play", new WebSocket.Handler() {
+    @Override public void onOpen(WebSocket ws) {
+        String name = ws.request().query("name");                 // ws://host/ws/play?name=Ann
+        if (name == null || online.putIfAbsent(name, ws) != null) ws.close(4000, "name missing or taken");
+    }
+
+    @Override public void onMessage(WebSocket ws, String text) {
+        Map<String, Object> msg = Json.parseObject(text);
+        String from = ws.request().query("name");
+        String room = Objects.toString(msg.get("room"), "");
+        String out = Json.stringify(Map.of("from", from, "text", Objects.toString(msg.get("text"), "")));
+        switch (String.valueOf(msg.get("type"))) {
+            case "dm" -> {                                        // {"type":"dm","to":"Bob","text":"hi"}
+                WebSocket to = online.get(String.valueOf(msg.get("to")));
+                if (to == null || !trySend(to, out)) trySend(ws, "{\"error\":\"user not online\"}");
+            }
+            case "join" -> rooms.computeIfAbsent(room, k -> ConcurrentHashMap.newKeySet()).add(ws); // {"type":"join","room":"r1"}
+            case "room" -> {                                      // {"type":"room","room":"r1","text":"hi"}: everyone in the room but the sender
+                for (WebSocket c : rooms.getOrDefault(room, Set.of())) if (c != ws) trySend(c, out);
+            }
+            case "all" -> online.values().forEach(c -> trySend(c, out)); // everyone
+            default -> trySend(ws, "{\"error\":\"unknown type\"}");
+        }
+    }
+
+    @Override public void onClose(WebSocket ws, int code, String reason) {
+        String name = ws.request().query("name");
+        if (name != null) online.remove(name, ws);                // only if it is this connection (not a newer one with the same name)
+        rooms.values().forEach(s -> s.remove(ws));
+    }
+});
+
+// Push to a client from a normal HTTP route: POST /notify/Ann with any body
+server.post("/notify/:name", (req, res) -> {
+    WebSocket ws = online.get(req.param("name"));
+    if (ws == null || !trySend(ws, req.body())) throw new WebServer.HttpError(404, "not online");
+    res.send("sent");
+});
+```
+```java
+/** Sends without throwing: a client can disconnect at any moment, and one dead client must not stop a loop over the others. */
+static boolean trySend(WebSocket ws, String text) {
+    if (!ws.isOpen()) return false;
+    try { ws.send(text); return true; } catch (java.io.UncheckedIOException e) { return false; }
+}
+```
 
 ## Configuration
 ```java
