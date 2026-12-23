@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+
+{% block title %}Todos ({{ todos | length }}){% endblock %}
+
+{% block content %}
+<h1>{{ todos | length }} todos</h1>
+<ul>
+  {% for t in todos %}
+  <li class="{% if t.done %}done{% endif %}">{{ loop.index }}. {{ t.title }}</li>
+  {% else %}
+  <li>Nothing to do</li>
+  {% endfor %}
+</ul>
+<script src="/app.js"></script>
+{% endblock %}

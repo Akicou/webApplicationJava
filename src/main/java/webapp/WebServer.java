@@ -26,6 +26,17 @@ public final class WebServer {
     @FunctionalInterface
     public interface Handler { void handle(Request req, Response res) throws Exception; }
 
+    /**
+     * Runs before route handlers (and static files). Call {@code next.run()} to continue; code after it runs once
+     * the handler has finished. Not calling next stops the request: send a response yourself (e.g. 401).
+     */
+    @FunctionalInterface
+    public interface Middleware { void handle(Request req, Response res, Next next) throws Exception; }
+
+    /** Continues with the next middleware, or the route handler. */
+    @FunctionalInterface
+    public interface Next { void run() throws Exception; }
+
     /** Throw from a handler (or internally) to answer with a status code and message. */
     public static class HttpError extends RuntimeException {
         public final int status;
@@ -33,6 +44,7 @@ public final class WebServer {
     }
 
     private record Route(String method, String[] parts, Handler handler, WebSocket.Handler ws) {}
+    private record Use(String prefix, Middleware middleware) {}
 
     private static final int MAX_LINE = 8192, MAX_HEADERS = 100;
     private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH);
@@ -46,6 +58,8 @@ public final class WebServer {
         Map.entry(431, "Request Header Fields Too Large"), Map.entry(500, "Internal Server Error"), Map.entry(503, "Service Unavailable"));
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
+    private final List<Use> middleware = new CopyOnWriteArrayList<>();
+    private volatile Templates templates = new Templates(".");
     private final List<Path> staticDirs = new CopyOnWriteArrayList<>();
     private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
     private final ExecutorService pool = newPool();
@@ -72,6 +86,25 @@ public final class WebServer {
     public WebServer ws(String path, BiConsumer<WebSocket, String> onMessage) {
         return ws(path, new WebSocket.Handler() { @Override public void onMessage(WebSocket ws, String text) { onMessage.accept(ws, text); } });
     }
+
+    /**
+     * Adds a middleware for every request (HTTP routes, static files, 404s and WebSocket handshakes), in the order added.
+     * Example: {@code server.use((req, res, next) -> { long t = System.nanoTime(); next.run(); System.out.println(System.nanoTime() - t); });}
+     */
+    public WebServer use(Middleware m) { return use("/", m); }
+
+    /** Adds a middleware for paths under a prefix: "/admin" matches /admin and /admin/..., not /administrator. */
+    public WebServer use(String pathPrefix, Middleware m) {
+        String p = pathPrefix.startsWith("/") ? pathPrefix : "/" + pathPrefix;
+        if (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        middleware.add(new Use(p, m));
+        return this;
+    }
+
+    /** Sets the folder that {@code res.render(...)} loads templates from (default: the working directory). */
+    public WebServer templates(String dir) { templates = new Templates(dir); return this; }
+    /** The template engine, e.g. to add filters or globals: {@code server.templates().filter("money", ...)}. */
+    public Templates templates() { return templates; }
 
     /** Serves files from a folder for GET/HEAD requests no route matched; a directory (e.g. "/") serves its index.html. */
     public WebServer staticFiles(String dir) { staticDirs.add(Path.of(dir).toAbsolutePath().normalize()); return this; }
@@ -169,6 +202,7 @@ public final class WebServer {
                 Request req = null;
                 Response res = new Response();
                 boolean keepAlive = false, inHandler = false, reading = true;
+                boolean[] upgraded = {false};
                 long[] fileRange = null;
                 try {
                     String[] rl = line.split(" ");
@@ -197,34 +231,46 @@ public final class WebServer {
                     String conn = headers.getOrDefault("Connection", "").toLowerCase(Locale.ROOT);
                     keepAlive = req.version.equals("HTTP/1.1") ? !conn.contains("close") : conn.contains("keep-alive");
 
-                    if ("websocket".equalsIgnoreCase(headers.get("Upgrade"))) {
-                        Route r = match(req, true);
-                        if (r != null) { upgrade(s, in, out, req, r.ws, time); return; }
-                    }
-                    Route r = match(req, false);
-                    if (r != null) { inHandler = true; r.handler.handle(req, res); inHandler = false; }
-                    else if (!serveStatic(req, res)) throw new HttpError(404, "Not Found");
+                    Route wsRoute = "websocket".equalsIgnoreCase(headers.get("Upgrade")) ? match(req, true) : null;
+                    Route route = wsRoute == null ? match(req, false) : null;
+                    res.request = req;
+                    res.templates = templates;
+                    Request fReq = req;
+                    Response fRes = res;
+                    Next end = () -> {
+                        if (wsRoute != null) upgrade(s, in, out, fReq, wsRoute.ws, time, upgraded);
+                        else if (route != null) route.handler.handle(fReq, fRes);
+                        else if (!serveStatic(fReq, fRes)) throw new HttpError(404, "Not Found");
+                    };
+                    inHandler = true;
+                    runChain(chainFor(req.path), 0, req, res, end);
+                    inHandler = false;
+                    if (upgraded[0]) return;
                     if (res.file != null) fileRange = prepareFile(req, res);
                 } catch (HttpError e) {
-                    res = new Response().status(e.status).send(e.getMessage() == null ? "" : e.getMessage());
+                    if (upgraded[0]) return;
+                    res = errorResponse(res, e.status, e.getMessage() == null ? "" : e.getMessage());
                     if (req == null) keepAlive = false;
                 } catch (Json.JsonException e) { // malformed client JSON: the client's fault
-                    res = new Response().status(400).send("Bad Request: " + e.getMessage());
+                    if (upgraded[0]) return;
+                    res = errorResponse(res, 400, "Bad Request: " + e.getMessage());
                 } catch (IllegalArgumentException e) {
                     if (inHandler) { // could be a bug in the handler: answer 400 but make it visible
                         System.err.println("400 Bad Request for " + line + " caused by an exception in the handler:");
                         e.printStackTrace();
                     }
-                    res = new Response().status(400).send("Bad Request");
+                    if (upgraded[0]) return;
+                    res = errorResponse(res, 400, "Bad Request");
                     if (req == null) keepAlive = false;
                 } catch (IOException e) {
-                    if (reading) return; // reading the request failed: client too slow or gone
+                    if (reading || upgraded[0]) return; // reading the request failed (client too slow or gone), or the WebSocket ended
                     e.printStackTrace();
-                    res = new Response().status(500).send("Internal Server Error");
+                    res = errorResponse(res, 500, "Internal Server Error");
                 } catch (Throwable e) {
                     if (e instanceof VirtualMachineError && !(e instanceof StackOverflowError)) throw (Error) e;
                     e.printStackTrace();
-                    res = new Response().status(500).send("Internal Server Error");
+                    if (upgraded[0]) return;
+                    res = errorResponse(res, 500, "Internal Server Error");
                 }
                 long sent = write(out, req, res, keepAlive, fileRange);
                 log(ip, time, line, res.status, sent, req);
@@ -234,6 +280,33 @@ public final class WebServer {
         } finally {
             openSockets.remove(s);
         }
+    }
+
+    private List<Middleware> chainFor(String path) {
+        List<Middleware> l = new ArrayList<>();
+        for (Use u : middleware)
+            if (u.prefix.equals("/") || path.equals(u.prefix) || path.startsWith(u.prefix + "/")) l.add(u.middleware);
+        return l;
+    }
+
+    private static void runChain(List<Middleware> chain, int i, Request req, Response res, Next end) throws Exception {
+        if (i == chain.size()) { end.run(); return; }
+        boolean[] called = {false};
+        chain.get(i).handle(req, res, () -> {
+            if (called[0]) throw new IllegalStateException("next.run() called twice");
+            called[0] = true;
+            runChain(chain, i + 1, req, res, end);
+        });
+    }
+
+    /** Error response that keeps headers set so far (e.g. CORS, cookies from middleware) except content-related ones. */
+    private static Response errorResponse(Response old, int status, String message) {
+        Response r = new Response();
+        if (old != null) old.headers.forEach((k, v) -> {
+            if (!List.of("content-type", "content-length", "content-range", "content-disposition", "etag", "last-modified", "location")
+                    .contains(k.toLowerCase(Locale.ROOT))) r.headers.put(k, new ArrayList<>(v));
+        });
+        return r.status(status).send(message);
     }
 
     private Route match(Request req, boolean ws) {
@@ -262,7 +335,8 @@ public final class WebServer {
 
     private boolean serveStatic(Request req, Response res) {
         if (!req.method.equals("GET") && !req.method.equals("HEAD")) return false;
-        String rel = decode(req.path);
+        String rel;
+        try { rel = decode(req.path); } catch (IllegalArgumentException e) { return false; }
         if (rel.indexOf('\0') >= 0) return false;
         for (Path root : staticDirs) {
             Path f = root.resolve(rel.replaceFirst("^/+", "")).normalize();
@@ -342,7 +416,7 @@ public final class WebServer {
 
     private static String stripSlash(String s) { return s.endsWith("/") ? s.substring(0, s.length() - 1) : s; }
 
-    private void upgrade(Socket s, InputStream in, OutputStream out, Request req, WebSocket.Handler h, ZonedDateTime time) throws Exception {
+    private void upgrade(Socket s, InputStream in, OutputStream out, Request req, WebSocket.Handler h, ZonedDateTime time, boolean[] upgraded) throws Exception {
         String key = req.header("Sec-WebSocket-Key");
         if (key == null) throw new HttpError(400, "Missing Sec-WebSocket-Key");
         String origin = req.header("Origin");
@@ -351,6 +425,7 @@ public final class WebServer {
             .digest((key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.ISO_8859_1)));
         out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
+        upgraded[0] = true; // from here on the connection belongs to the WebSocket
         log(req.ip, time, req.method + " " + req.target + " " + req.version, 101, 0, req);
         s.setSoTimeout(wsPingIntervalMs);
         new WebSocket(s, out, req).run(h, in);

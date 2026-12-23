@@ -7,13 +7,40 @@ import java.util.concurrent.CopyOnWriteArraySet;
 /**
  * Runnable cookbook. Compile and run with the -all jar:
  *   javac -cp webapp-x-all.jar App.java && java -cp webapp-x-all.jar:. App      (Windows: use ; instead of :)
+ * Run it from the examples/ folder so views/ is found.
  */
 public class App {
     public static void main(String[] args) throws Exception {
         Db db = Db.connect("jdbc:sqlite:app.db");
         db.update("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, title VARCHAR(200) NOT NULL, done BOOLEAN NOT NULL DEFAULT 0)");
 
-        WebServer server = new WebServer().staticFiles("public");
+        WebServer server = new WebServer().staticFiles("public").templates("views");
+
+        // ---------- Middleware: runs before every route; call next.run() to continue ----------
+
+        // Timing: code after next.run() runs once the handler is done
+        server.use((req, res, next) -> {
+            long start = System.nanoTime();
+            next.run();
+            res.header("X-Response-Time", (System.nanoTime() - start) / 1_000_000 + "ms");
+        });
+
+        // "Logged-in user" from a cookie, available to every handler (req.attr) and template ({{ user.name }})
+        server.use((req, res, next) -> {
+            if ("abc123".equals(req.cookie("session"))) req.attr("user", Map.of("name", "Ann"));
+            next.run();
+        });
+
+        // Protect everything under /admin; not calling next.run() stops the request
+        server.use("/admin", (req, res, next) -> {
+            if (req.attr("user") == null) { res.status(401).send("log in first"); return; }
+            next.run();
+        });
+
+        // ---------- Templates (views/ folder): HTML and JavaScript ----------
+
+        server.get("/", (req, res) -> res.render("todos.html", Map.of("todos", db.query("SELECT * FROM todos ORDER BY id"))));
+        server.get("/app.js", (req, res) -> res.render("app.js", Map.of("count", db.scalar("SELECT COUNT(*) FROM todos"))));
 
         // ---------- Reading JSON request bodies ----------
 
@@ -98,7 +125,8 @@ public class App {
 
         // ---------- "Middleware": wrap handlers (auth, CORS, timing ...) ----------
 
-        server.get("/admin", requireToken("secret", (req, res) -> res.send("welcome admin")));
+        server.get("/admin", (req, res) -> res.send("welcome " + req.<Map<String, Object>>attr("user").get("name")));
+        server.get("/api-admin", requireToken("secret", (req, res) -> res.send("welcome API admin"))); // per-route wrapper alternative
         server.any("/api/*", cors((req, res) -> res.json(Map.of("path", req.param("*"), "method", req.method()))));
 
         // ---------- CRUD with the database ----------

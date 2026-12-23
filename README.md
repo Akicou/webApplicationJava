@@ -1,6 +1,6 @@
 # webApplicationJava
 
-Tiny, dependency-free Java 17+ web library: HTTP routes with path params, WebSockets, static folder serving, JSON helpers and Apache combined-format access logs.
+Tiny, dependency-free Java 17+ web library: HTTP routes with path params, middleware, WebSockets, HTML and JavaScript templates, static folder serving, JSON helpers, a JDBC database helper and Apache combined-format access logs.
 
 ## Get the jar
 - Every push: **Actions → build → artifact `webapp-jar`**
@@ -178,6 +178,133 @@ static boolean trySend(WebSocket ws, String text) {
 }
 ```
 
+## Middleware
+Runs before your routes, static files and WebSocket handshakes, in the order added. Call `next.run()` to continue; code after it runs once the handler is done. Not calling it stops the request.
+```java
+// Timing / logging: before and after
+server.use((req, res, next) -> {
+    long start = System.nanoTime();
+    next.run();
+    System.out.println(req.path() + " took " + (System.nanoTime() - start) / 1_000_000 + " ms");
+});
+
+// Load the logged-in user once, for every handler and template
+server.use((req, res, next) -> {
+    Map<String, Object> user = db.queryOne("SELECT * FROM users WHERE session = ?", req.cookie("session"));
+    req.attr("user", user);                                   // handlers: req.attr("user"), templates: {{ user.username }}
+    next.run();
+});
+
+// Guard a path prefix: /admin and /admin/... (not /administrator)
+server.use("/admin", (req, res, next) -> {
+    if (req.attr("user") == null) { res.status(401).send("log in first"); return; }  // no next.run(): stops here
+    next.run();
+});
+
+// CORS for an API
+server.use("/api", (req, res, next) -> {
+    res.header("Access-Control-Allow-Origin", "*");           // kept even when the handler fails with 404/500
+    if (req.method().equals("OPTIONS")) { res.status(204); return; }
+    next.run();
+});
+
+// Turn exceptions into JSON errors
+server.use("/api", (req, res, next) -> {
+    try { next.run(); }
+    catch (Db.DbException e) { res.status(503).json(Map.of("error", "database unavailable")); }
+});
+```
+In a handler: `Map<String, Object> user = req.attr("user");`. Middleware also runs for WebSocket handshakes, so the `/admin` guard above protects `server.ws("/admin/live", ...)` too.
+
+## Templates
+`res.render("file", model)` fills in a template from the template folder (`server.templates("views")`; default: the working directory). The syntax is like Jinja:
+
+```html
+{# views/layout.html #}
+<!DOCTYPE html>
+<html>
+<head><title>{% block title %}Wordle{% endblock %}</title></head>
+<body>
+  {% include "nav.html" %}
+  {% block content %}{% endblock %}
+</body>
+</html>
+```
+```html
+{# views/games.html #}
+{% extends "layout.html" %}
+
+{% block title %}Games of {{ user.username }}{% endblock %}
+
+{% block content %}
+<h1>{{ games | length }} games</h1>
+<ul>
+  {% for g in games %}
+  <li class="{% if loop.first %}latest{% endif %}">{{ loop.index }}. {{ g.word | upper }} ({{ g.tries }} tries)</li>
+  {% else %}
+  <li>No games yet</li>
+  {% endfor %}
+</ul>
+{% if user.score >= 100 and not user.banned %}<p>Pro player!</p>{% elif user.score > 0 %}<p>Keep going</p>{% endif %}
+{% endblock %}
+```
+```java
+server.templates("views");
+server.get("/games", (req, res) -> res.render("games.html", Map.of(
+    "games", db.query("SELECT * FROM games WHERE userId = ? ORDER BY id DESC", 1))));  // "user" comes from the middleware above
+```
+
+| Syntax | |
+|---|---|
+| `{{ user.name }}` `{{ list[0] }}` `{{ map["key"] }}` | Output, **HTML-escaped**. Works with Maps, Lists, arrays, records, getters (`getName()`), public fields |
+| `{{ html \| raw }}` | Output without escaping (only for HTML you trust) |
+| `{% if a and not b %}` `{% elif x > 2 %}` `{% else %}` `{% endif %}` | Operators: `== != < > <= >= and or not in`, `+ - * / %` |
+| `{% for x in list %}` … `{% else %}` … `{% endfor %}` | `loop.index` (from 1), `loop.index0`, `loop.first`, `loop.last`, `loop.length`; `{% for key, value in map %}`; `range(5)` |
+| `{% set total = price * qty %}` | Variable |
+| `{% include "nav.html" %}` | Insert another template (sees the same variables) |
+| `{% extends "layout.html" %}` + `{% block name %}…{% endblock %}` | Layouts, several levels deep |
+| `{# comment #}` | Not in the output |
+| `{% raw %}{{ not a tag }}{% endraw %}` | Literal text (e.g. for Vue templates) |
+
+**Filters**: `upper lower capitalize trim length default("x") join(", ") first last reverse sort sort("field") round(2) replace("a","b") truncate(20) json raw escape urlencode`. Your own: `server.templates().filter("money", (v, args) -> String.format("%.2f CHF", ((Number) v).doubleValue()))`, then `{{ price | money }}`. Variables for every template: `server.templates().global("siteName", "Wordle")`.
+
+Compared to Jinja:
+- Escaping is always on: `{{ }}` can't inject HTML unless you write `| raw`.
+- A line holding only a `{% tag %}` disappears completely, so loops and ifs don't leave blank lines.
+- A typo like `{{ user.nmae }}` on a Java object fails with `games.html:12: no property 'nmae' on User` instead of printing nothing. Missing Map keys and variables print empty, and `| default("...")` handles them.
+- Edited templates are picked up without a restart.
+- Templates can't load files outside the template folder.
+
+### Templates in JavaScript files
+In `.js`, `.mjs` and `.json` templates, `{{ x }}` prints a **JavaScript value** (JSON), not escaped HTML: strings get quotes and escapes, Lists become arrays, Maps and records become objects. The rendered file is always valid JavaScript, and quotes or `</script>` in the data can't break it.
+
+To keep the **template itself** valid JavaScript (no red squiggles in your editor), use the comment form. The placeholder value after the comment is replaced:
+```js
+// views/game.js
+const player = /*{{ player }}*/ null;          // -> const player = {"username":"Ann","score":42};
+const words = /*{{ words }}*/ [];              // -> const words = ["apple","house"];
+const maxTries = /*{{ maxTries }}*/ 6;         // -> const maxTries = 6;
+const wsUrl = /*{{ wsUrl }}*/ "/ws/game";
+/*{% if player.score >= 100 %}*/
+showProBadge();
+/*{% endif %}*/
+```
+```java
+server.get("/js/game.js", (req, res) -> {
+    Map<String, Object> user = req.attr("user");                              // full DB row from the middleware
+    Map<String, Object> player = user == null ? null                          // only the fields the browser needs
+        : Map.of("username", user.get("username"), "score", user.get("score"));
+    res.render("game.js", Map.of("player", player == null ? Map.of() : player,
+        "words", List.of("apple", "house"), "maxTries", 6, "wsUrl", "/ws/game"));   // served as text/javascript
+});
+```
+```html
+<script src="/js/game.js"></script>
+```
+**Only pass what the browser may see.** Everything you put into a JavaScript template ends up readable in the browser. A whole database row (`SELECT *`) can contain password hashes, session tokens or e-mail addresses, so pick the fields explicitly as above.
+
+The same comment form works inside `<script>` blocks of HTML templates (`const user = /*{{ user }}*/ null;`); there `{{ user | json }}` does the same. Don't write `"{{ name }}"` inside JavaScript in an HTML template: that applies HTML escaping, which is wrong for JavaScript.
+
 ## Configuration
 ```java
 new WebServer()
@@ -194,11 +321,12 @@ Static files and `res.file(...)` are streamed (any size), support browser cachin
 ## API
 | | |
 |---|---|
-| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `ws(path, handler)`, `staticFiles(dir)`, `allowOrigins(..)`, `maxConnections(n)`, `maxBodySize(n)`, `requestTimeout(ms)`, `wsPingInterval(ms)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
-| `Request` | `method() path() param() query() queryAll() queryMap() header() headers() cookie() cookies() form() file() files() body() bodyBytes() json() toMap() ip()` |
+| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `use([prefix, ]middleware)`, `templates(dir)`, `templates()`, `ws(path, handler)`, `staticFiles(dir)`, `allowOrigins(..)`, `maxConnections(n)`, `maxBodySize(n)`, `requestTimeout(ms)`, `wsPingInterval(ms)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
+| `Request` | `method() path() attr(name[, value]) param() query() queryAll() queryMap() header() headers() cookie() cookies() form() file() files() body() bodyBytes() json() toMap() ip()` |
 | `Response` | `status() header() type() send(String/byte[]) html() json(obj) file(path) redirect()` |
 | `WebSocket` | `send(String/byte[]) close() isOpen() request()`; `WebSocket.Handler`: `onOpen onMessage onBinary onClose onError` |
 | `Db` | `Db.connect(url[, user, pass[, maxConnections]])`, `query(sql, args...)` → `List<Map>`, `queryOne`, `scalar`, `update` → row count, `insert` → new id, `transaction(tx -> ...)`, `close()` |
+| `Templates` | `render(file, model)`, `renderString(src, model)`, `filter(name, fn)`, `function(name, fn)`, `global(name, value)`, `escape(text)` |
 | `Json` | `stringify(Map/List/array/...)`, `parse(String)`, `parseObject(String)` |
 
 Routes are matched in registration order before static files. Path segments: `:name` params, trailing `*` wildcard (`req.param("*")`).

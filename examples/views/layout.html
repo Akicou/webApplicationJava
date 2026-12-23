@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>{% block title %}My App{% endblock %}</title>
+</head>
+<body>
+  {% include "nav.html" %}
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

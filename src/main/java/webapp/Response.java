@@ -11,6 +11,9 @@ public final class Response {
     final Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     byte[] body = new byte[0];
     Path file; // streamed by the server (supports ETag/304 and Range requests)
+    Templates templates; // set by the server
+    Request request;     // set by the server
+    private static volatile Templates fallbackTemplates;
 
     private static final Map<String, String> MIME = Map.ofEntries(
         Map.entry("html", "text/html; charset=utf-8"), Map.entry("htm", "text/html; charset=utf-8"),
@@ -77,6 +80,26 @@ public final class Response {
     public Response html(String html) { return type("text/html; charset=utf-8").send(html.getBytes(StandardCharsets.UTF_8)); }
     /** Serializes a Map, List, etc. to JSON. */
     public Response json(Object value) { return type("application/json").send(Json.stringify(value).getBytes(StandardCharsets.UTF_8)); }
+    /**
+     * Renders a template (see {@link Templates}); Content-Type from its extension (.html, .js, .css, ...). Variables: the request's attributes ({@code req.attr}),
+     * then {@code model} (wins on clashes), plus {@code request}. Template names are relative to the server's
+     * template folder ({@code server.templates("views")}; default: the working directory).
+     */
+    public Response render(String template, Map<String, ?> model) {
+        Templates t = templates;
+        if (t == null) {
+            if (fallbackTemplates == null) fallbackTemplates = new Templates(".");
+            t = fallbackTemplates;
+        }
+        Map<String, Object> vars = new HashMap<>();
+        if (request != null) { vars.put("request", request); vars.putAll(request.attrs()); }
+        if (model != null) vars.putAll(model);
+        String type = mimeType(template);
+        if (type.equals("application/octet-stream")) type = "text/html; charset=utf-8";
+        return type(type).send(t.render(template, vars).getBytes(StandardCharsets.UTF_8));
+    }
+    public Response render(String template) { return render(template, Map.of()); }
+
     public Response redirect(String location) { return status(302).header("Location", location); }
 
     /**

@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Minimal JSON: Map/List/array/String/Number/Boolean/null to JSON and back. */
+/** Minimal JSON: Map/List/array/record/String/Number/Boolean/null to JSON and back. */
 public final class Json {
     private Json() {}
 
@@ -37,6 +37,16 @@ public final class Json {
             sb.append('['); boolean first = true;
             for (Object v : it) { if (!first) sb.append(','); first = false; write(sb, v, depth + 1); }
             sb.append(']');
+        } else if (o instanceof Record r) {
+            sb.append('{'); boolean first = true;
+            for (java.lang.reflect.RecordComponent rc : r.getClass().getRecordComponents()) {
+                if (!first) sb.append(','); first = false;
+                str(sb, rc.getName()); sb.append(':');
+                java.lang.reflect.Method acc = rc.getAccessor();
+                try { if (!acc.canAccess(r)) acc.setAccessible(true); write(sb, acc.invoke(r), depth + 1); }
+                catch (ReflectiveOperationException | RuntimeException e) { throw new IllegalArgumentException("Cannot read record component " + rc.getName(), e); }
+            }
+            sb.append('}');
         } else if (o.getClass().isArray()) {
             sb.append('[');
             for (int i = 0, n = Array.getLength(o); i < n; i++) { if (i > 0) sb.append(','); write(sb, Array.get(o, i), depth + 1); }

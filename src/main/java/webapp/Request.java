@@ -15,6 +15,7 @@ public final class Request {
     private Map<String, List<String>> query;
     private Map<String, String> cookies, form;
     private List<UploadedFile> files;
+    private final Map<String, Object> attrs = new LinkedHashMap<>();
 
     Request(String method, String target, String version, Map<String, String> headers, byte[] body, String ip) {
         this.method = method; this.target = target; this.version = version; this.headers = headers; this.body = body; this.ip = ip;
@@ -42,6 +43,16 @@ public final class Request {
     public String query(String name) { List<String> l = queryMulti().get(name); return l == null ? null : l.get(l.size() - 1); }
     /** All values of a repeated query parameter, in order; empty list if absent. */
     public List<String> queryAll(String name) { return List.copyOf(queryMulti().getOrDefault(name, List.of())); }
+
+    /**
+     * Stores a value for the rest of this request, e.g. the logged-in user set by a middleware.
+     * Handlers read it with {@link #attr(String)}; templates rendered with {@code res.render} see it as a variable.
+     */
+    public Request attr(String name, Object value) { attrs.put(name, value); return this; }
+    /** A value stored with {@link #attr(String, Object)}, or null. */
+    @SuppressWarnings("unchecked")
+    public <T> T attr(String name) { return (T) attrs.get(name); }
+    public Map<String, Object> attrs() { return Collections.unmodifiableMap(attrs); }
 
     /** Cookies sent by the browser. */
     public Map<String, String> cookies() {
