@@ -68,6 +68,7 @@ public final class WebServer {
     private volatile Set<String> allowedOrigins = Set.of(); // empty = same origin only
     private volatile int maxConnections = 10_000, requestTimeoutMs = 30_000, wsPingIntervalMs = 30_000;
     private volatile long maxBodySize = 10L * 1024 * 1024;
+    private volatile boolean renderStaticJs;
 
     public WebServer get(String path, Handler h) { return route("GET", path, h); }
     public WebServer post(String path, Handler h) { return route("POST", path, h); }
@@ -100,6 +101,14 @@ public final class WebServer {
         middleware.add(new Use(p, m));
         return this;
     }
+
+    /**
+     * Renders template variables in .js/.mjs files served from {@link #staticFiles} folders. Only the comment form is
+     * used there: {@code const user = /*{{ user }}*&#47; null;} and {@code /*{% if x %}*&#47;...}; plain {@code {{ }}} is left
+     * untouched, so libraries in the folder keep working. Files without comment tags are served unchanged (with caching).
+     * Variables: request attributes set by middleware ({@code req.attr}), template globals, and {@code request}.
+     */
+    public WebServer renderStaticJs(boolean on) { renderStaticJs = on; return this; }
 
     /** Sets the folder that {@code res.render(...)} loads templates from (default: the working directory). */
     public WebServer templates(String dir) { templates = new Templates(dir); return this; }
@@ -345,7 +354,22 @@ public final class WebServer {
                 if (!req.path.endsWith("/")) { res.redirect(req.path + "/" + (req.queryString.isEmpty() ? "" : "?" + req.queryString)); return true; }
                 f = f.resolve("index.html");
             }
-            if (Files.isRegularFile(f)) { res.file(f); return true; }
+            if (!Files.isRegularFile(f)) continue;
+            String lower = f.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (renderStaticJs && (lower.endsWith(".js") || lower.endsWith(".mjs"))) {
+                Map<String, Object> vars = new HashMap<>();
+                vars.put("request", req);
+                vars.putAll(req.attrs());
+                String out;
+                try { out = templates.renderCommentTemplate(f, root.relativize(f).toString().replace('\\', '/'), vars); }
+                catch (IOException e) { throw new UncheckedIOException(e); }
+                if (out != null) { // personalised output: no ETag, always revalidate
+                    res.type(Response.mimeType(lower)).header("Cache-Control", "no-cache").send(out.getBytes(StandardCharsets.UTF_8));
+                    return true;
+                }
+            }
+            res.file(f);
+            return true;
         }
         return false;
     }

@@ -305,6 +305,39 @@ server.get("/js/game.js", (req, res) -> {
 
 The same comment form works inside `<script>` blocks of HTML templates (`const user = /*{{ user }}*/ null;`); there `{{ user | json }}` does the same. Don't write `"{{ name }}"` inside JavaScript in an HTML template: that applies HTML escaping, which is wrong for JavaScript.
 
+### JavaScript files in the public folder
+JS files served by `staticFiles(...)` can contain template variables too, without writing a route for each:
+```java
+server.staticFiles("public").renderStaticJs(true);
+
+// Variables come from middleware (there is no route handler for a static file) ...
+server.use((req, res, next) -> {
+    Map<String, Object> user = req.attr("user");          // e.g. set by your login middleware
+    req.attr("player", user == null ? Map.of() : Map.of("username", user.get("username")));
+    next.run();
+});
+server.use("/js/game.js", (req, res, next) -> {           // ... also for just one file
+    req.attr("words", db.query("SELECT word FROM words"));
+    next.run();
+});
+// ... or are the same for every file:
+server.templates().global("maxTries", 6);
+```
+```js
+// public/js/game.js
+const player = /*{{ player }}*/ null;
+const words = /*{{ words }}*/ [];
+const maxTries = /*{{ maxTries }}*/ 6;
+const page = /*{{ request.path }}*/ "";
+/*{% if player.username %}*/
+console.log("Welcome back", player.username);
+/*{% endif %}*/
+```
+How it behaves:
+- **Only the comment form** (`/*{{ }}*/`, `/*{% %}*/`) is replaced in public files. Plain `{{ }}` is left alone, so libraries in the folder keep working. Vue, which contains `{{` in its code, is served byte-for-byte unchanged.
+- **Files without comment tags are served as before**, including browser caching. Rendered files are sent with `Cache-Control: no-cache` and no ETag, because their content can differ per user.
+- **Applies to `.js` and `.mjs` only**, and is off unless you call `renderStaticJs(true)`. A template error gives a 500 and logs `js/game.js:12: ...`.
+
 ## Configuration
 ```java
 new WebServer()
@@ -321,7 +354,7 @@ Static files and `res.file(...)` are streamed (any size), support browser cachin
 ## API
 | | |
 |---|---|
-| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `use([prefix, ]middleware)`, `templates(dir)`, `templates()`, `ws(path, handler)`, `staticFiles(dir)`, `allowOrigins(..)`, `maxConnections(n)`, `maxBodySize(n)`, `requestTimeout(ms)`, `wsPingInterval(ms)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
+| `WebServer` | `get/post/put/patch/delete/any/route(method, path, handler)`, `use([prefix, ]middleware)`, `templates(dir)`, `templates()`, `renderStaticJs(on)`, `ws(path, handler)`, `staticFiles(dir)`, `allowOrigins(..)`, `maxConnections(n)`, `maxBodySize(n)`, `requestTimeout(ms)`, `wsPingInterval(ms)`, `logger(..)`, `start(port)` (all interfaces), `start(host, port)`, `stop()` |
 | `Request` | `method() path() attr(name[, value]) param() query() queryAll() queryMap() header() headers() cookie() cookies() form() file() files() body() bodyBytes() json() toMap() ip()` |
 | `Response` | `status() header() type() send(String/byte[]) html() json(obj) file(path) redirect()` |
 | `WebSocket` | `send(String/byte[]) close() isOpen() request()`; `WebSocket.Handler`: `onOpen onMessage onBinary onClose onError` |

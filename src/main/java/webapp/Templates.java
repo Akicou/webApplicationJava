@@ -53,6 +53,7 @@ public final class Templates {
     private final Map<String, Function<List<Object>, Object>> functions = new ConcurrentHashMap<>();
     private final Map<String, Object> globals = new ConcurrentHashMap<>();
     private final Map<Path, Cached> cache = new ConcurrentHashMap<>();
+    private final Map<Path, Cached> staticCache = new ConcurrentHashMap<>(); // tpl == null: file has no comment tags
 
     private record Cached(long mtime, long size, Tpl tpl) {}
 
@@ -83,6 +84,30 @@ public final class Templates {
         Ctx c = new Ctx(model);
         StringBuilder out = new StringBuilder();
         renderTemplate(new Parser("<string>", source).parse(), c, out, Map.of(), 0);
+        return out.toString();
+    }
+
+    /**
+     * Renders a static file that uses only the comment form (/*{{ x }}*&#47;, /*{% tag %}*&#47;); plain {{ }} is left alone.
+     * Returns null if the file contains no comment tags (or is not UTF-8), so it can be served unchanged.
+     * The caller is responsible for the path being allowed. {% include %}/{% extends %} still load from the template root.
+     */
+    String renderCommentTemplate(Path file, String displayName, Map<String, ?> model) throws IOException {
+        long mtime = Files.getLastModifiedTime(file).toMillis(), size = Files.size(file);
+        Cached c = staticCache.get(file);
+        if (c == null || c.mtime != mtime || c.size != size) {
+            Tpl tpl = null;
+            try {
+                String src = Files.readString(file, StandardCharsets.UTF_8);
+                if (src.contains("/*{{") || src.contains("/*{%") || src.contains("/*{#")) tpl = new Parser(displayName, src, true).parse();
+            } catch (java.nio.charset.CharacterCodingException notUtf8) { /* serve as-is */ }
+            c = new Cached(mtime, size, tpl);
+            staticCache.put(file, c);
+        }
+        if (c.tpl == null) return null;
+        Ctx ctx = new Ctx(model);
+        StringBuilder out = new StringBuilder();
+        renderTemplate(c.tpl, ctx, out, Map.of(), 0);
         return out.toString();
     }
 
@@ -172,11 +197,14 @@ public final class Templates {
         final List<Tok> toks = new ArrayList<>();
         final Map<String, Block> blocks = new LinkedHashMap<>();
         final boolean js; // .js/.mjs/.json: {{ x }} prints a JavaScript value (JSON) instead of escaped HTML
+        final boolean commentOnly; // only /*{{ }}*/ and /*{% %}*/ are tags; plain {{ }} is text (static files, third-party code)
         Expr parent;
         int pos;
 
-        Parser(String name, String src) {
-            this.name = name; this.src = src;
+        Parser(String name, String src) { this(name, src, false); }
+
+        Parser(String name, String src, boolean commentOnly) {
+            this.name = name; this.src = src; this.commentOnly = commentOnly;
             String lower = name.toLowerCase(Locale.ROOT);
             this.js = lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".json");
         }
@@ -196,7 +224,12 @@ public final class Templates {
                 char kind = 0;
                 while ((i = src.indexOf('{', i)) >= 0 && i + 1 < n) {
                     kind = src.charAt(i + 1);
-                    if (kind == '{' || kind == '%' || kind == '#') break;
+                    if (kind == '{' || kind == '%' || kind == '#') {
+                        if (!commentOnly) break;
+                        String cl = kind == '{' ? "}}" : kind == '%' ? "%}" : "#}";
+                        int e = src.indexOf(cl, i + 2);
+                        if (i >= p + 2 && src.startsWith("/*", i - 2) && e >= 0 && src.startsWith("*/", e + 2)) break;
+                    }
                     i++;
                 }
                 if (i < 0 || i + 1 >= n) { toks.add(new Tok(TokType.TEXT, src.substring(p), line)); break; }
