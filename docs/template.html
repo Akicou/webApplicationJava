@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>webapp: a small Java web library</title>
+  <meta name="description" content="A dependency-free Java library for web apps: routes, middleware, WebSockets, templates, static files, JSON and a database helper.">
+  <link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/source-serif-4-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23C96442'/><path d='M8 11l4 10 4-7 4 7 4-10' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>webapp</a>
+    <details class="menu">
+      <summary>Contents</summary>
+      <nav aria-label="Contents (mobile)"><ul>{{nav}}</ul></nav>
+    </details>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>webapp</a>
+      <nav aria-label="Contents"><ul id="toc">{{nav}}</ul></nav>
+      <div class="side-links">
+        <a href="{{repo}}/releases/latest">Download</a>
+        <a href="{{repo}}">GitHub</a>
+      </div>
+    </aside>
+    <main id="content">
+      <span id="top"></span>
+      {{content}}
+      <footer>
+        <p>webapp · <a href="{{repo}}">Source on GitHub</a> · <a href="{{repo}}/releases/latest">Latest release</a></p>
+      </footer>
+    </main>
+  </div>
+  <script>
+    // Highlights the chapter you are reading in the sidebar. The page works without it.
+    (() => {
+      const links = [...document.querySelectorAll("#toc a")];
+      const byId = new Map(links.map(a => [a.getAttribute("href").slice(1), a]));
+      const heads = [...document.querySelectorAll("main h2[id], main h3[id]")];
+      let current = null;
+      const update = () => {
+        let id = null;
+        for (const h of heads) { if (h.getBoundingClientRect().top < 120) id = h.id; else break; }
+        const link = byId.get(id);
+        if (link === current) return;
+        if (current) current.classList.remove("active");
+        document.querySelectorAll("#toc .chapter.open").forEach(li => li.classList.remove("open"));
+        current = link;
+        if (link) { link.classList.add("active"); link.closest(".chapter")?.classList.add("open"); }
+      };
+      document.addEventListener("scroll", update, { passive: true });
+      update();
+      document.querySelectorAll(".menu nav a").forEach(a => a.addEventListener("click", () => a.closest("details").open = false));
+    })();
+  </script>
+</body>
+</html>

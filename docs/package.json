@@ -1,0 +1,13 @@
+{
+  "name": "webapp-docs",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "@fontsource/inter": "5.3.2",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "@fontsource/source-serif-4": "5.3.2",
+    "highlight.js": "11.13.0",
+    "marked": "18.4.4"
+  }
+}

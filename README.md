@@ -2,13 +2,15 @@
 
 Tiny, dependency-free Java 17+ web library: HTTP routes with path params, middleware, WebSockets, HTML and JavaScript templates, static folder serving, JSON helpers, a JDBC database helper and Apache combined-format access logs.
 
+**Documentation:** https://akicou.github.io/webApplicationJava/
+
 ## Get the jar
 - Every push: **Actions → build → artifact `webapp-jar`**
 - Every push to `main`: a **GitHub Release** `v2.0.<build>` is created automatically with the jar (manual `v*` tags/releases also get the jar)
-- Local: `mvn package` → `target/webapp-1.0-SNAPSHOT.jar`
+- Local: `mvn package` → `target/webapp-<version>.jar` and `target/webapp-<version>-all.jar`
 
 Every release is built only after the test suite passes. Two jars per release:
-- `webapp-x.jar` (~35 KB): the library only. For `Db`, add your JDBC driver jar to the classpath.
+- `webapp-x.jar` (~90 KB): the library only. For `Db`, add your JDBC driver jar to the classpath.
 - `webapp-x-all.jar` (~15 MB): library + SQLite, PostgreSQL and MS SQL Server drivers. Use this one if unsure.
 
 ## Example

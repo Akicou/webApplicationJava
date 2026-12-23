@@ -3,7 +3,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*", "V*"]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/docs.yml"]
   pull_request:
   release:
     types: [published]
