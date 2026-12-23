@@ -8,12 +8,12 @@
   <link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/source-serif-4-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23C96442'/><path d='M8 11l4 10 4-7 4 7 4-10' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text x='16' y='24' text-anchor='middle' font-family='Georgia,serif' font-size='26' fill='%23C96442'>w</text></svg>">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="topbar">
-    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>webapp</a>
+    <a class="brand" href="#top">webapp</a>
     <details class="menu">
       <summary>Contents</summary>
       <nav aria-label="Contents (mobile)"><ul>{{nav}}</ul></nav>
@@ -21,18 +21,19 @@
   </header>
   <div class="layout">
     <aside class="sidebar">
-      <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>webapp</a>
-      <nav aria-label="Contents"><ul id="toc">{{nav}}</ul></nav>
+      <a class="brand" href="#top">webapp</a>
       <div class="side-links">
         <a href="{{repo}}/releases/latest">Download</a>
         <a href="{{repo}}">GitHub</a>
       </div>
+      <nav aria-label="Contents"><ul id="toc">{{nav}}</ul></nav>
     </aside>
     <main id="content">
       <span id="top"></span>
       {{content}}
       <footer>
-        <p>webapp · <a href="{{repo}}">Source on GitHub</a> · <a href="{{repo}}/releases/latest">Latest release</a></p>
+        <span><a href="{{repo}}/edit/main/README.md">Edit this page</a> · <a href="{{repo}}/releases/latest">Releases</a></span>
+        <span>Updated {{updated}}</span>
       </footer>
     </main>
   </div>
@@ -55,6 +56,14 @@
       };
       document.addEventListener("scroll", update, { passive: true });
       update();
+      document.querySelectorAll(".code").forEach(block => {
+        const b = document.createElement("button");
+        b.className = "copy"; b.type = "button"; b.textContent = "Copy";
+        b.onclick = () => navigator.clipboard.writeText(block.querySelector("code").innerText).then(() => {
+          b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200);
+        });
+        block.appendChild(b);
+      });
       document.querySelectorAll(".menu nav a").forEach(a => a.addEventListener("click", () => a.closest("details").open = false));
     })();
   </script>

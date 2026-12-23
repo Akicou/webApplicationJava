@@ -1,6 +1,7 @@
 // Builds the documentation site from ../README.md (single source) -> docs/_site/index.html (+ CSS, fonts).
 // Run: cd docs && npm ci && npm run build
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
+import { execSync } from "node:child_process";
 import { Marked } from "marked";
 import hljs from "highlight.js/lib/core";
 import java from "highlight.js/lib/languages/java";
@@ -38,8 +39,7 @@ const marked = new Marked({
     code({ text, lang }) {
       const language = (lang || "").trim().split(/\s+/)[0];
       const body = language && hljs.getLanguage(language) ? hljs.highlight(text, { language }).value : escapeHtml(text);
-      const label = language ? `<span class="lang">${escapeHtml(language === "jinja" ? "template" : language)}</span>` : "";
-      return `<div class="code">${label}<pre><code>${body}</code></pre></div>\n`;
+      return `<div class="code"><pre><code>${body}</code></pre></div>\n`;
     },
   },
 });
@@ -67,7 +67,12 @@ const page = readFileSync("template.html", "utf8")
   .replaceAll("{{repo}}", REPO)
   .replaceAll("{{nav}}", nav)
   .replace("{{content}}", content)
-  .replace("{{year}}", String(new Date().getFullYear()));
+  .replace("{{updated}}", lastChanged());
+
+function lastChanged() { // date of the last commit touching the README, else today
+  try { return execSync("git log -1 --format=%cs -- ../README.md", { encoding: "utf8" }).trim() || today(); } catch { return today(); }
+}
+function today() { return new Date().toISOString().slice(0, 10); }
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/fonts`, { recursive: true });

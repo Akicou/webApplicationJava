@@ -55,7 +55,7 @@ public final class WebServer {
         Map.entry(400, "Bad Request"), Map.entry(401, "Unauthorized"), Map.entry(403, "Forbidden"), Map.entry(404, "Not Found"),
         Map.entry(405, "Method Not Allowed"), Map.entry(409, "Conflict"), Map.entry(413, "Payload Too Large"),
         Map.entry(416, "Range Not Satisfiable"), Map.entry(422, "Unprocessable Content"), Map.entry(429, "Too Many Requests"),
-        Map.entry(431, "Request Header Fields Too Large"), Map.entry(500, "Internal Server Error"), Map.entry(503, "Service Unavailable"));
+        Map.entry(431, "Request Header Fields Too Large"), Map.entry(500, "Internal Server Error"), Map.entry(501, "Not Implemented"), Map.entry(503, "Service Unavailable"));
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final List<Use> middleware = new CopyOnWriteArrayList<>();
@@ -224,7 +224,10 @@ public final class WebServer {
                         if (c <= 0 || n >= MAX_HEADERS) throw new HttpError(c <= 0 ? 400 : 431, c <= 0 ? "Bad Request" : "Too Many Headers");
                         headers.merge(h.substring(0, c).trim(), h.substring(c + 1).trim(), (a, b) -> a + ", " + b);
                     }
-                    boolean chunked = headers.getOrDefault("Transfer-Encoding", "").toLowerCase(Locale.ROOT).contains("chunked");
+                    String te = headers.get("Transfer-Encoding");
+                    boolean chunked = te != null;
+                    // only plain "chunked" is supported; anything else could be read differently by a proxy (request smuggling)
+                    if (te != null && !te.trim().equalsIgnoreCase("chunked")) throw new HttpError(501, "Unsupported Transfer-Encoding");
                     if (chunked && headers.containsKey("Content-Length")) throw new HttpError(400, "Both Content-Length and Transfer-Encoding");
                     long len = chunked ? 0 : Long.parseLong(headers.getOrDefault("Content-Length", "0").trim());
                     if (len < 0) throw new HttpError(400, "Bad Content-Length");

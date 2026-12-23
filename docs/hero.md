@@ -1,17 +1,8 @@
-# A small Java library for web apps
+# A small web server library for Java
 
-Routes, middleware, WebSockets, templates, static files, JSON and a database helper in one jar of under 100 KB, with no dependencies. Write a web app in plain Java, then run it with `java`.
+No dependencies, one jar. Add it to the classpath, write a `main` method and run it with `java`.
 
-<div class="buttons"><a class="button primary" href="https://github.com/Akicou/webApplicationJava/releases/latest">Download the jar</a><a class="button" href="#example">See an example</a><a class="button" href="https://github.com/Akicou/webApplicationJava">GitHub</a></div>
-
-<ul class="features">
-<li><strong>Routes</strong>Path parameters, query strings, forms, JSON bodies, cookies and file uploads.</li>
-<li><strong>Middleware</strong>Logins, CORS, timing and error handling before and after any route.</li>
-<li><strong>WebSockets</strong>Plain RFC 6455, with keep-alive pings and the client's IP.</li>
-<li><strong>Templates</strong>Jinja-like, always HTML-escaped, and valid inside JavaScript files.</li>
-<li><strong>Static files</strong>A public folder with <code>index.html</code>, caching and range requests.</li>
-<li><strong>Database</strong>SQLite, PostgreSQL and SQL Server with pooling and transactions.</li>
-</ul>
+<p class="actions"><a class="button" href="https://github.com/Akicou/webApplicationJava/releases/latest">Download</a> <a href="#getting-started">Getting started</a> <a href="https://github.com/Akicou/webApplicationJava">Source</a></p>
 
 ```java
 import webapp.*;

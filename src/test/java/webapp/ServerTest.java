@@ -158,6 +158,7 @@ class ServerTest {
     @Test void requestSmugglingHeadersAreRejected() throws Exception {
         start(s -> s.post("/echo", (q, r) -> r.send("x")));
         assertTrue(raw("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").startsWith("HTTP/1.1 400"));
+        assertTrue(raw("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\nConnection: close\r\n\r\nabc").startsWith("HTTP/1.1 501"), "unsupported Transfer-Encoding is refused, not read as no body");
     }
 
     @Test void chunkedBody() throws Exception {

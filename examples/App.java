@@ -2,7 +2,7 @@ import webapp.*;
 
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Runnable cookbook. Compile and run with the -all jar:
@@ -123,11 +123,20 @@ public class App {
             res.json(m);
         });
 
-        // ---------- "Middleware": wrap handlers (auth, CORS, timing ...) ----------
+        // ---------- Protected and API routes (guarded by the middleware above) ----------
 
         server.get("/admin", (req, res) -> res.send("welcome " + req.<Map<String, Object>>attr("user").get("name")));
-        server.get("/api-admin", requireToken("secret", (req, res) -> res.send("welcome API admin"))); // per-route wrapper alternative
-        server.any("/api/*", cors((req, res) -> res.json(Map.of("path", req.param("*"), "method", req.method()))));
+
+        // CORS and a bearer token for everything under /api
+        server.use("/api", (req, res, next) -> {
+            res.header("Access-Control-Allow-Origin", "*")
+               .header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+               .header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+            if (req.method().equals("OPTIONS")) { res.status(204); return; }      // browser preflight
+            if (!"Bearer secret".equals(req.header("Authorization"))) throw new WebServer.HttpError(401, "Unauthorized");
+            next.run();
+        });
+        server.any("/api/*", (req, res) -> res.json(Map.of("path", req.param("*"), "method", req.method())));
 
         // ---------- CRUD with the database ----------
 
@@ -155,7 +164,7 @@ public class App {
         server.ws("/ws/echo", (ws, msg) -> ws.send("echo: " + msg));
 
         // Chat room with JSON messages, broadcast to everyone. Connect to /ws/chat?name=Ann
-        Set<WebSocket> clients = new CopyOnWriteArraySet<>();
+        Set<WebSocket> clients = ConcurrentHashMap.newKeySet();
         server.ws("/ws/chat", new WebSocket.Handler() {
             @Override public void onOpen(WebSocket ws) { clients.add(ws); }
             @Override public void onMessage(WebSocket ws, String text) {
@@ -177,23 +186,6 @@ public class App {
 
         server.start(8080);                // all interfaces (0.0.0.0): reachable from other devices on your network
         // server.start("127.0.0.1", 8080); // this machine only
-    }
-
-    static WebServer.Handler requireToken(String token, WebServer.Handler next) {
-        return (req, res) -> {
-            if (!("Bearer " + token).equals(req.header("Authorization"))) throw new WebServer.HttpError(401, "Unauthorized");
-            next.handle(req, res);
-        };
-    }
-
-    static WebServer.Handler cors(WebServer.Handler next) {
-        return (req, res) -> {
-            res.header("Access-Control-Allow-Origin", "*")
-               .header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-               .header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-            if (req.method().equals("OPTIONS")) { res.status(204); return; } // browser preflight
-            next.handle(req, res);
-        };
     }
 
     static String escapeHtml(String s) {
